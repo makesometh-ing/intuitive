@@ -164,7 +164,14 @@ impl Server {
     /// A route is matched by path and by every query parameter in its key, for example
     /// `/api/v4/secrets?environment=dev`. Other requests return 404, and requests with another
     /// token return 401.
-    pub fn start(routes: Vec<(&str, String)>) -> Self {
+    /// `/api/v2/folders` returns an empty folder list when `routes` doesn't define it.
+    pub fn start(mut routes: Vec<(&str, String)>) -> Self {
+        if !routes
+            .iter()
+            .any(|(key, _)| key.starts_with("/api/v2/folders"))
+        {
+            routes.push(("/api/v2/folders", r#"{"folders":[]}"#.to_owned()));
+        }
         let listener = TcpListener::bind("127.0.0.1:0").expect("the test server can bind a port");
         let url = format!(
             "http://{}",

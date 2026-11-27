@@ -118,6 +118,35 @@ impl Client {
         Ok(secrets)
     }
 
+    /// Returns the paths of all folders in `environment`, for example `/backend/db`.
+    ///
+    /// # Errors
+    /// Returns an error when the request fails or the response can't be read.
+    pub fn folders(&self, project_id: &str, environment: &str) -> Result<Vec<String>, ureq::Error> {
+        #[derive(Deserialize)]
+        struct Response {
+            folders: Vec<Folder>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Folder {
+            // With `recursive=true`, `relativePath` is the full path of the folder from `/`.
+            relative_path: String,
+        }
+        let query = [
+            ("projectId", project_id),
+            ("environment", environment),
+            ("path", "/"),
+            ("recursive", "true"),
+        ];
+        let response = self.get::<Response>("/v2/folders", &query)?;
+        Ok(response
+            .folders
+            .into_iter()
+            .map(|f| f.relative_path)
+            .collect())
+    }
+
     fn get<T: DeserializeOwned>(
         &self,
         route: &str,

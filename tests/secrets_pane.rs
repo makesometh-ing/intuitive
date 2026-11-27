@@ -83,9 +83,17 @@ fn highlights_the_border_of_the_cursor_row() {
     let (_dir, _server, mut tui) = start(&[("/", "API_KEY"), ("/", "DATABASE_URL")]);
     let magenta = vt100::Color::Idx(5);
     assert_eq!(
+        tui.colors_of("▾ /").0,
+        magenta,
+        "the path row of / has the cursor at startup"
+    );
+    assert_ne!(tui.colors_of("│API_KEY").0, magenta);
+    tui.send("j");
+    settle();
+    assert_eq!(
         tui.colors_of("│API_KEY").0,
         magenta,
-        "the first row has the cursor at startup"
+        "j moves the cursor to the first secret"
     );
     assert_ne!(tui.colors_of("│DATABASE_URL").0, magenta);
     tui.send("j");
@@ -111,7 +119,8 @@ fn scrolls_to_keep_the_cursor_row_visible() {
         first.contains("KEY_00") && !first.contains("KEY_19"),
         "the list starts at the top:\n{first}"
     );
-    tui.send(&"j".repeat(12));
+    // The path row of `/` is the first row, so KEY_12 is 13 rows below it.
+    tui.send(&"j".repeat(13));
     settle();
     let screen = tui.screen();
     print_capture("cursor on KEY_12", &screen);
@@ -124,7 +133,7 @@ fn scrolls_to_keep_the_cursor_row_visible() {
         vt100::Color::Idx(5),
         "KEY_12 has the cursor"
     );
-    tui.send(&"k".repeat(12));
+    tui.send(&"k".repeat(13));
     settle();
     let back = tui.screen();
     assert!(

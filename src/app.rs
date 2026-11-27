@@ -23,14 +23,30 @@ pub enum Pane {
 /// The secrets of the selected environment.
 pub enum Secrets {
     Loading,
-    Loaded(Vec<Secret>),
+    Loaded(Listing),
     Failed(String),
+}
+
+/// The secrets and folders of an environment.
+#[derive(Default)]
+pub struct Listing {
+    pub secrets: Vec<Secret>,
+    /// The path of every folder, including empty folders.
+    pub folders: Vec<String>,
+}
+
+/// A row of the Secrets pane.
+#[derive(Clone, Copy, Debug)]
+pub enum Entry<'a> {
+    /// A folder path, followed by the rows of the secrets in that folder.
+    Path(&'a str),
+    Secret(&'a Secret),
 }
 
 struct Loaded {
     project_id: String,
     environment: String,
-    result: Result<Vec<Secret>, String>,
+    result: Result<Listing, String>,
 }
 
 /// The state of the TUI.
@@ -50,6 +66,8 @@ pub struct App {
     pub secret_top: Cell<usize>,
     pub secrets: Secrets,
     pub filter: String,
+    /// The text typed in the Filter pane, while the path filter is edited.
+    pub filter_input: Option<String>,
     /// A message about the startup selection, shown in the Status pane in place of `Ready`.
     pub notice: Option<String>,
     sender: Sender<Loaded>,
@@ -73,8 +91,9 @@ impl App {
             project_cursor: 0,
             secret_cursor: 0,
             secret_top: Cell::new(0),
-            secrets: Secrets::Loaded(Vec::new()),
+            secrets: Secrets::Loaded(Listing::default()),
             filter: "/".to_owned(),
+            filter_input: None,
             notice: None,
             sender,
             receiver,
@@ -135,7 +154,7 @@ impl App {
             Some(environment) => self.select_environment(environment),
             None => {
                 self.environment = None;
-                self.secrets = Secrets::Loaded(Vec::new());
+                self.secrets = Secrets::Loaded(Listing::default());
                 self.secret_cursor = 0;
             }
         }
@@ -153,11 +172,18 @@ impl App {
         self.secrets = Secrets::Loading;
         self.secret_cursor = 0;
         self.filter = "/".to_owned();
+        self.filter_input = None;
         let client = self.client.clone();
         let sender = self.sender.clone();
         thread::spawn(move || {
             let result = client
                 .secrets(&project_id, &environment)
+                .and_then(|secrets| {
+                    Ok(Listing {
+                        secrets,
+                        folders: client.folders(&project_id, &environment)?,
+                    })
+                })
                 .map_err(|e| e.to_string());
             // The receiver is dropped when the TUI quits.
             let _ = sender.send(Loaded {
@@ -176,7 +202,7 @@ impl App {
                 && self.environment_slug() == Some(loaded.environment.as_str());
             if current {
                 self.secrets = match loaded.result {
-                    Ok(secrets) => Secrets::Loaded(secrets),
+                    Ok(listing) => Secrets::Loaded(listing),
                     Err(e) => Secrets::Failed(e),
                 };
             }
@@ -191,13 +217,60 @@ impl App {
             .map(|e| e.slug.as_str())
     }
 
+    /// Returns the rows of the Secrets pane for the current path filter.
+    ///
+    /// Every folder in the filter has a path row, including `/` and empty folders. The secrets of
+    /// a folder follow its path row. The filter `/` includes every folder. Another filter includes
+    /// that folder and every folder below it.
+    pub fn entries(&self) -> Vec<Entry<'_>> {
+        let Secrets::Loaded(listing) = &self.secrets else {
+            return Vec::new();
+        };
+        let mut paths: Vec<&str> = std::iter::once("/")
+            .chain(listing.folders.iter().map(String::as_str))
+            .chain(listing.secrets.iter().map(|s| s.path.as_str()))
+            .filter(|path| in_filter(path, &self.filter))
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        let mut entries = Vec::new();
+        for path in paths {
+            entries.push(Entry::Path(path));
+            entries.extend(
+                listing
+                    .secrets
+                    .iter()
+                    .filter(|s| s.path == path)
+                    .map(Entry::Secret),
+            );
+        }
+        entries
+    }
+
     /// Applies a key press. Returns `true` when the key quits the TUI.
     pub fn handle_key(&mut self, key: KeyCode) -> bool {
+        if let Some(input) = &mut self.filter_input {
+            match key {
+                KeyCode::Enter => {
+                    let filter = normalize_path(input);
+                    self.filter_input = None;
+                    self.set_filter(filter);
+                }
+                KeyCode::Esc => self.filter_input = None,
+                KeyCode::Backspace => {
+                    input.pop();
+                }
+                KeyCode::Char(c) => input.push(c),
+                _ => {}
+            }
+            return false;
+        }
         match key {
             KeyCode::Char('q') => return true,
             KeyCode::Char('1') => self.focus = Pane::Environments,
             KeyCode::Char('2') => self.focus = Pane::Projects,
             KeyCode::Char('3') => self.focus = Pane::Secrets,
+            KeyCode::Char('/') => self.filter_input = Some("/".to_owned()),
             KeyCode::Char('j') | KeyCode::Down => self.move_cursor(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-1),
             KeyCode::Enter => match self.focus {
@@ -207,6 +280,12 @@ impl App {
                 Pane::Projects if !self.projects.is_empty() => {
                     self.select_project(self.project_cursor)
                 }
+                Pane::Secrets => {
+                    if let Some(Entry::Path(path)) = self.entries().get(self.secret_cursor) {
+                        let path = (*path).to_owned();
+                        self.set_filter(path);
+                    }
+                }
                 _ => {}
             },
             _ => {}
@@ -214,14 +293,17 @@ impl App {
         false
     }
 
+    fn set_filter(&mut self, filter: String) {
+        self.filter = filter;
+        self.secret_cursor = 0;
+        self.secret_top.set(0);
+    }
+
     fn move_cursor(&mut self, step: isize) {
         let len = match self.focus {
             Pane::Environments => self.environment_count(),
             Pane::Projects => self.projects.len(),
-            Pane::Secrets => match &self.secrets {
-                Secrets::Loaded(secrets) => secrets.len(),
-                Secrets::Loading | Secrets::Failed(_) => 0,
-            },
+            Pane::Secrets => self.entries().len(),
         };
         let cursor = match self.focus {
             Pane::Environments => &mut self.environment_cursor,
@@ -235,5 +317,42 @@ impl App {
 
     fn environment_count(&self) -> usize {
         self.selected_project().map_or(0, |p| p.environments.len())
+    }
+}
+
+/// Returns whether `path` is the folder `filter` or a folder below it.
+fn in_filter(path: &str, filter: &str) -> bool {
+    filter == "/"
+        || path == filter
+        || path
+            .strip_prefix(filter)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Returns `input` as a folder path: with a leading `/` and without a trailing `/`.
+fn normalize_path(input: &str) -> String {
+    let trimmed = input.trim().trim_matches('/');
+    format!("/{trimmed}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{in_filter, normalize_path};
+
+    #[test]
+    fn a_filter_includes_its_folder_and_the_folders_below_it() {
+        assert!(in_filter("/backend", "/"));
+        assert!(in_filter("/backend", "/backend"));
+        assert!(in_filter("/backend/db", "/backend"));
+        assert!(!in_filter("/backend-old", "/backend"));
+        assert!(!in_filter("/", "/backend"));
+    }
+
+    #[test]
+    fn typed_paths_are_normalized() {
+        assert_eq!(normalize_path("backend/"), "/backend");
+        assert_eq!(normalize_path(" /backend/db "), "/backend/db");
+        assert_eq!(normalize_path(""), "/");
+        assert_eq!(normalize_path("/"), "/");
     }
 }

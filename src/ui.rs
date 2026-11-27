@@ -9,7 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 
-use crate::app::{App, Pane, Secrets};
+use crate::app::{App, Entry, Pane, Secrets};
 
 /// The text shown in place of every secret value.
 pub const MASK: &str = "********";
@@ -57,8 +57,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Paragraph::new(status_text(app)).block(Block::bordered().title("Status")),
         status,
     );
+    let filter_text = match &app.filter_input {
+        // The block cursor shows that the Filter pane receives the typed keys.
+        Some(input) => format!("{input}█"),
+        None => app.filter.clone(),
+    };
     frame.render_widget(
-        Paragraph::new(app.filter.as_str()).block(Block::bordered().title("Filter (/)")),
+        Paragraph::new(filter_text)
+            .block(block("Filter (/)".to_owned(), app.filter_input.is_some())),
         filter,
     );
 }
@@ -103,6 +109,8 @@ fn draw_list(
 
 /// The height of a secret row: a line of text between two borders.
 const SECRET_ROW_HEIGHT: u16 = 3;
+/// The height of a path row.
+const PATH_ROW_HEIGHT: u16 = 1;
 
 fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
     let location = match (app.selected_project(), app.environment_slug()) {
@@ -113,41 +121,72 @@ fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
     let block = block(format!("Secrets (3){location}"), focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let Secrets::Loaded(secrets) = &app.secrets else {
+    let entries = app.entries();
+    if entries.is_empty() {
         return;
+    }
+    let cursor = app.secret_cursor.min(entries.len() - 1);
+    let height = |entry: &Entry| match entry {
+        Entry::Path(_) => PATH_ROW_HEIGHT,
+        Entry::Secret(_) => SECRET_ROW_HEIGHT,
     };
 
     // The first visible row moves only as far as needed to keep the cursor row visible.
-    let visible = usize::from((inner.height / SECRET_ROW_HEIGHT).max(1));
-    let mut top = app.secret_top.get().min(app.secret_cursor);
-    if app.secret_cursor >= top + visible {
-        top = app.secret_cursor + 1 - visible;
+    let mut top = app.secret_top.get().min(cursor);
+    while top < cursor && entries[top..=cursor].iter().map(height).sum::<u16>() > inner.height {
+        top += 1;
     }
     app.secret_top.set(top);
 
-    let rows = Layout::vertical(vec![Constraint::Length(SECRET_ROW_HEIGHT); visible]).split(inner);
-    for (i, (secret, row)) in secrets[top..].iter().zip(rows.iter()).enumerate() {
-        let border = if top + i == app.secret_cursor {
-            Style::new().fg(ACCENT)
-        } else {
-            Style::new().fg(Color::DarkGray)
-        };
-        let [path, name, value] = Layout::horizontal([
-            Constraint::Percentage(20),
-            Constraint::Percentage(30),
-            Constraint::Fill(1),
-        ])
-        .areas(*row);
-        for (text, cell) in [
-            (secret.path.as_str(), path),
-            (secret.key.as_str(), name),
-            (MASK, value),
-        ] {
-            frame.render_widget(
-                Paragraph::new(text).block(Block::bordered().border_style(border)),
-                cell,
-            );
+    let mut y = inner.y;
+    for (index, entry) in entries.iter().enumerate().skip(top) {
+        let rows = height(entry);
+        if y + rows > inner.bottom() {
+            break;
         }
+        let area = Rect {
+            y,
+            height: rows,
+            ..inner
+        };
+        let under_cursor = index == cursor;
+        match entry {
+            Entry::Path(path) => {
+                let style = if under_cursor {
+                    Style::new()
+                        .fg(ACCENT)
+                        .bg(CURSOR)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().add_modifier(Modifier::BOLD)
+                };
+                frame.render_widget(Paragraph::new(format!("▾ {path}")).style(style), area);
+            }
+            Entry::Secret(secret) => {
+                let border = if under_cursor {
+                    Style::new().fg(ACCENT)
+                } else {
+                    Style::new().fg(Color::DarkGray)
+                };
+                let [path, name, value] = Layout::horizontal([
+                    Constraint::Percentage(20),
+                    Constraint::Percentage(30),
+                    Constraint::Fill(1),
+                ])
+                .areas(area);
+                for (text, cell) in [
+                    (secret.path.as_str(), path),
+                    (secret.key.as_str(), name),
+                    (MASK, value),
+                ] {
+                    frame.render_widget(
+                        Paragraph::new(text).block(Block::bordered().border_style(border)),
+                        cell,
+                    );
+                }
+            }
+        }
+        y += rows;
     }
 }
 
@@ -160,6 +199,7 @@ fn status_text(app: &App) -> String {
     }
     match &app.secrets {
         Secrets::Loading => "Loading secrets".to_owned(),
+        Secrets::Loaded(_) if app.entries().is_empty() => format!("Nothing under {}", app.filter),
         Secrets::Loaded(_) => "Ready".to_owned(),
         Secrets::Failed(e) => format!("Secrets not loaded: {e}"),
     }
