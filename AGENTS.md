@@ -15,15 +15,15 @@ Edit `TICKETS.jsonl` with `jq`, or rewrite only the line of the ticket. Keep one
 
 ## Terminal proof
 
-Automated tests run the compiled binary in a pseudo-terminal with test data. Keep these tests. For a screen capture, run the binary with test data in a background Rex session:
+Automated tests run the compiled binary in a pseudo-terminal with test data. Keep these tests. For a screenshot, run the binary with test data in a background Rex session:
 
-1. Start the session with `rex new` and `--focus=false` where the command supports it. Don't ask a Rex app to display it.
+1. Start the session with `rex new` and `--shell=none --keep-open`. Don't ask a Rex app to display it.
 2. Send keys with `rex send` and `rex send-key`.
-3. Capture only the pane with `rex capture --format=html`.
-4. When the proof needs a PNG, render the HTML to PNG offscreen.
-5. Close the session.
+3. Capture only the pane with `rex capture --trim --format=vt`.
+4. Render the capture to PNG with `python scripts/vt-to-png.py CAPTURE.vt OUTPUT.png`. The script runs Charm's `freeze` with the colors and font of the user's terminal, without opening a window.
+5. Open the PNG and check it before you post it. Then quit the binary and remove the session with `rex kill`.
 
-Don't open Ghostty or another terminal app, and don't drive visible windows with `agent-desktop`. When a PNG can't be made without opening a window, report that and post the HTML capture.
+Don't open Ghostty or another terminal app, and don't drive visible windows with `agent-desktop`. When a PNG can't be made without opening a window, report that.
 
 ## Live data
 
