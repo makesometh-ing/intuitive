@@ -10,9 +10,11 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
+};
 
-use crate::app::{App, Entry, Pane, Secrets};
+use crate::app::{App, Column, Entry, Pane, Secrets};
 
 /// The text shown in place of every secret value.
 pub const MASK: &str = "********";
@@ -27,24 +29,51 @@ const MIN_TEXT: u16 = 10;
 /// The prefix of the selected item in a list.
 const SELECTED: &str = "* ";
 
-/// The keys and actions listed in the help pop-over.
-const HELP: [(&str, &str); 12] = [
-    ("1", "focus the Environments pane"),
-    ("2", "focus the Projects pane"),
-    ("3", "focus the Secrets pane"),
-    ("j / Down", "move down"),
-    ("k / Up", "move up"),
-    ("Enter", "select a project or environment"),
-    ("Enter", "on a path row: filter by that path"),
-    ("/", "edit the path filter"),
-    ("v", "reveal or mask the value"),
-    ("?", "open or close this help"),
-    ("Esc", "close this help"),
-    ("q", "quit"),
+/// The groups of keys and actions listed in the help pop-over.
+const HELP: [(&str, &[(&str, &str)]); 4] = [
+    (
+        "General",
+        &[
+            ("1", "focus the Environments pane"),
+            ("2", "focus the Projects pane"),
+            ("3", "focus the Secrets pane"),
+            ("?", "open this help"),
+            ("q", "quit"),
+        ],
+    ),
+    (
+        "Environments & Projects",
+        &[
+            ("j / Down", "move down"),
+            ("k / Up", "move up"),
+            ("Enter", "select the highlighted row"),
+        ],
+    ),
+    (
+        "Secrets",
+        &[
+            ("j / Down", "move down"),
+            ("k / Up", "move up"),
+            ("h", "focus the left box"),
+            ("l", "focus the right box"),
+            ("y", "copy the full box text"),
+            ("v", "reveal or mask the value"),
+            ("Enter", "filter by the path row"),
+        ],
+    ),
+    (
+        "Filter",
+        &[
+            ("/", "type a path to filter by"),
+            ("Enter", "apply the typed path"),
+            ("Esc", "keep the previous filter"),
+            ("Backspace", "delete a character"),
+        ],
+    ),
 ];
 
-/// The width of the key column in the help pop-over.
-const HELP_KEY_WIDTH: usize = 10;
+/// The line that says how to close the help pop-over.
+const HELP_CLOSE: &str = "Press ? or Esc to close";
 
 const ACCENT: Color = Color::Magenta;
 // A 256-color index, so the cursor row stays dark with every terminal theme.
@@ -170,29 +199,86 @@ pub fn draw(frame: &mut Frame, app: &App) {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    let lines: Vec<Line> = HELP
+    let heading = Style::new()
+        .fg(ACCENT)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    let key_width = HELP
         .iter()
-        .map(|(key, action)| {
-            Line::from(vec![
-                Span::styled(format!("{key:<HELP_KEY_WIDTH$}"), Style::new().fg(ACCENT)),
-                Span::raw(*action),
-            ])
+        .flat_map(|(_, keys)| keys.iter().map(|(key, _)| key.len()))
+        .max()
+        .unwrap_or(0)
+        + 2;
+    let groups: Vec<Vec<Line>> = HELP
+        .iter()
+        .map(|(group, keys)| {
+            let mut lines = vec![Line::from(Span::styled(*group, heading))];
+            lines.extend(keys.iter().map(|(key, action)| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("{key:<key_width$}"),
+                        Style::new().add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(*action),
+                ])
+            }));
+            lines
         })
         .collect();
-    let longest = HELP.iter().map(|(_, action)| action.len()).max();
-    // The text is between two borders and a column of padding on each side.
-    let width = HELP_KEY_WIDTH + longest.unwrap_or(0) + 4;
-    let height = HELP.len() + 2;
+    // Groups are separated by a blank line, and the close hint follows a blank line.
+    let stack = |groups: &[Vec<Line<'static>>]| -> Vec<Line<'static>> {
+        groups
+            .iter()
+            .enumerate()
+            .flat_map(|(i, g)| {
+                (i > 0)
+                    .then(Line::default)
+                    .into_iter()
+                    .chain(g.iter().cloned())
+            })
+            .collect()
+    };
+    let one_column = stack(&groups);
+    // Two columns when one column is taller than the terminal: the first two groups on the left.
+    let columns = if one_column.len() + 4 <= usize::from(area.height) {
+        vec![one_column]
+    } else {
+        vec![stack(&groups[..2]), stack(&groups[2..])]
+    };
+    let widths: Vec<usize> = columns
+        .iter()
+        .map(|c| c.iter().map(Line::width).max().unwrap_or(0))
+        .collect();
+    let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
+    // Each column is followed by a gap of 3, and the text has a border and a column of padding on each side.
+    let width = widths.iter().map(|w| w + 3).sum::<usize>() - 3 + 4;
     let popup = area.centered(
         Constraint::Length(u16::try_from(width).expect("the help fits in a terminal row")),
-        Constraint::Length(u16::try_from(height).expect("the help fits in a terminal")),
+        Constraint::Length(u16::try_from(rows + 4).expect("the help fits in a terminal")),
     );
     frame.render_widget(Clear, popup);
+    let block = block("Help".to_owned(), true).padding(Padding::horizontal(1));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let [body, _, hint] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    // A gap of 3 columns separates the columns.
+    let areas = Layout::horizontal(
+        widths
+            .iter()
+            .map(|w| Constraint::Length(u16::try_from(*w).expect("a column fits"))),
+    )
+    .spacing(3)
+    .split(body);
+    for (lines, area) in columns.into_iter().zip(areas.iter()) {
+        frame.render_widget(Paragraph::new(lines), *area);
+    }
     frame.render_widget(
-        Paragraph::new(lines).block(
-            block("Help (? or Esc to close)".to_owned(), true).padding(Padding::horizontal(1)),
-        ),
-        popup,
+        Paragraph::new(HELP_CLOSE).style(Style::new().add_modifier(Modifier::DIM)),
+        hint,
     );
 }
 
@@ -301,13 +387,20 @@ fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
                 } else {
                     MASK
                 };
-                for (text, cell) in [
-                    (secret.path.as_str(), path),
-                    (secret.key.as_str(), name),
-                    (shown, value),
+                for (text, cell, column) in [
+                    (secret.path.as_str(), path, Column::Path),
+                    (secret.key.as_str(), name, Column::Name),
+                    (shown, value, Column::Value),
                 ] {
+                    // The focused box of the cursor row has a thick border.
+                    let kind = if under_cursor && column == app.column {
+                        BorderType::Thick
+                    } else {
+                        BorderType::Plain
+                    };
                     frame.render_widget(
-                        Paragraph::new(text).block(Block::bordered().border_style(border)),
+                        Paragraph::new(text)
+                            .block(Block::bordered().border_type(kind).border_style(border)),
                         cell,
                     );
                 }
@@ -320,6 +413,9 @@ fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
 fn status_text(app: &App) -> String {
     if let Some(notice) = &app.notice {
         return notice.clone();
+    }
+    if let Some(message) = &app.message {
+        return message.clone();
     }
     if app.projects.is_empty() {
         return "No projects found".to_owned();

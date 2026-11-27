@@ -10,6 +10,7 @@ use std::thread;
 use ratatui::crossterm::event::KeyCode;
 
 use crate::api::{Client, Project, Secret};
+use crate::clipboard;
 use crate::config::Initial;
 
 /// The pane that receives navigation keys.
@@ -18,6 +19,14 @@ pub enum Pane {
     Environments,
     Projects,
     Secrets,
+}
+
+/// A box of a secret row in the Secrets pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Path,
+    Name,
+    Value,
 }
 
 /// The secrets of the selected environment.
@@ -72,6 +81,10 @@ pub struct App {
     pub revealed: Option<String>,
     /// Whether the help pop-over is open.
     pub help: bool,
+    /// The focused box of the row under the cursor in the Secrets pane.
+    pub column: Column,
+    /// The result of the last action, shown in the Status pane until the next key press.
+    pub message: Option<String>,
     /// A message about the startup selection, shown in the Status pane in place of `Ready`.
     pub notice: Option<String>,
     sender: Sender<Loaded>,
@@ -100,6 +113,8 @@ impl App {
             filter_input: None,
             revealed: None,
             help: false,
+            column: Column::Path,
+            message: None,
             notice: None,
             sender,
             receiver,
@@ -292,9 +307,23 @@ impl App {
             }
             return false;
         }
+        self.message = None;
         match key {
             KeyCode::Char('q') => return true,
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('h') if self.focus == Pane::Secrets => {
+                self.column = match self.column {
+                    Column::Path | Column::Name => Column::Path,
+                    Column::Value => Column::Name,
+                }
+            }
+            KeyCode::Char('l') if self.focus == Pane::Secrets => {
+                self.column = match self.column {
+                    Column::Path => Column::Name,
+                    Column::Name | Column::Value => Column::Value,
+                }
+            }
+            KeyCode::Char('y') if self.focus == Pane::Secrets => self.copy_focused_box(),
             KeyCode::Char('v') => {
                 let id = self.cursor_secret().map(|s| s.id.clone());
                 self.revealed = if self.revealed == id { None } else { id };
@@ -323,6 +352,24 @@ impl App {
             _ => {}
         }
         false
+    }
+
+    /// Copies the full text of the focused box. [`App::message`] names the box, not the text.
+    fn copy_focused_box(&mut self) {
+        let Some(secret) = self.cursor_secret() else {
+            self.message = Some("Move the cursor to a secret to copy it".to_owned());
+            return;
+        };
+        let (text, part) = match self.column {
+            Column::Path => (&secret.path, "path"),
+            Column::Name => (&secret.key, "name"),
+            Column::Value => (&secret.value, "value"),
+        };
+        let key = secret.key.clone();
+        self.message = Some(match clipboard::copy(text) {
+            Ok(()) => format!("Copied the {part} of {key}"),
+            Err(e) => e,
+        });
     }
 
     fn set_filter(&mut self, filter: String) {

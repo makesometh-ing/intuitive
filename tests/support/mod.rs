@@ -127,6 +127,31 @@ impl Cli {
     }
 }
 
+/// Writes test clipboard commands to `dir` for every platform: `pbcopy`, `wl-copy` and `xclip`.
+///
+/// When `works` is true, each command writes its standard input to `clipboard.txt` in `dir`.
+/// Otherwise each command exits with status 1.
+pub fn write_clipboard(dir: &Path, works: bool) {
+    let file = dir.join("clipboard.txt");
+    let body = if works {
+        format!("/bin/cat > '{}'", file.display())
+    } else {
+        "/bin/cat > /dev/null; exit 1".to_owned()
+    };
+    for name in ["pbcopy", "wl-copy", "xclip"] {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))
+            .expect("the test clipboard can be written");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("the test clipboard can be made executable");
+    }
+}
+
+/// Returns the text that the test clipboard in `dir` received.
+pub fn clipboard(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("clipboard.txt")).ok()
+}
+
 /// Returns the commands that the test CLI in `dir` received.
 pub fn cli_calls(dir: &Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("calls.log"))

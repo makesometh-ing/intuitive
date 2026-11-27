@@ -5,6 +5,7 @@
 
 mod api;
 mod app;
+mod clipboard;
 mod config;
 mod session;
 mod ui;

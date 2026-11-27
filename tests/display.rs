@@ -94,9 +94,9 @@ fn opens_help_with_question_mark_and_closes_it_with_question_mark_or_esc() {
         "focus the Secrets pane",
         "move down",
         "move up",
-        "select a project or environment",
-        "filter by that path",
-        "edit the path filter",
+        "select the highlighted row",
+        "filter by the path row",
+        "type a path to filter by",
         HELP,
         "quit",
     ]);
