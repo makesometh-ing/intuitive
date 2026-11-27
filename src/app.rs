@@ -50,6 +50,10 @@ pub struct App {
     pub secret_top: Cell<usize>,
     pub secrets: Secrets,
     pub filter: String,
+    /// The ID of the secret whose value is shown in place of the mask.
+    pub revealed: Option<String>,
+    /// Whether the help pop-over is open.
+    pub help: bool,
     /// A message about the startup selection, shown in the Status pane in place of `Ready`.
     pub notice: Option<String>,
     sender: Sender<Loaded>,
@@ -75,6 +79,8 @@ impl App {
             secret_top: Cell::new(0),
             secrets: Secrets::Loaded(Vec::new()),
             filter: "/".to_owned(),
+            revealed: None,
+            help: false,
             notice: None,
             sender,
             receiver,
@@ -137,6 +143,7 @@ impl App {
                 self.environment = None;
                 self.secrets = Secrets::Loaded(Vec::new());
                 self.secret_cursor = 0;
+                self.revealed = None;
             }
         }
     }
@@ -152,6 +159,7 @@ impl App {
         self.environment_cursor = index;
         self.secrets = Secrets::Loading;
         self.secret_cursor = 0;
+        self.revealed = None;
         self.filter = "/".to_owned();
         let client = self.client.clone();
         let sender = self.sender.clone();
@@ -175,11 +183,20 @@ impl App {
                 == Some(loaded.project_id.as_str())
                 && self.environment_slug() == Some(loaded.environment.as_str());
             if current {
+                self.revealed = None;
                 self.secrets = match loaded.result {
                     Ok(secrets) => Secrets::Loaded(secrets),
                     Err(e) => Secrets::Failed(e),
                 };
             }
+        }
+    }
+
+    /// Returns the secret under the cursor in the Secrets pane.
+    pub fn cursor_secret(&self) -> Option<&Secret> {
+        match &self.secrets {
+            Secrets::Loaded(secrets) => secrets.get(self.secret_cursor),
+            Secrets::Loading | Secrets::Failed(_) => None,
         }
     }
 
@@ -192,9 +209,24 @@ impl App {
     }
 
     /// Applies a key press. Returns `true` when the key quits the TUI.
+    ///
+    /// While help is open, only `?`, Esc and `q` act.
     pub fn handle_key(&mut self, key: KeyCode) -> bool {
+        if self.help {
+            match key {
+                KeyCode::Char('q') => return true,
+                KeyCode::Char('?') | KeyCode::Esc => self.help = false,
+                _ => {}
+            }
+            return false;
+        }
         match key {
             KeyCode::Char('q') => return true,
+            KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('v') => {
+                let id = self.cursor_secret().map(|s| s.id.clone());
+                self.revealed = if self.revealed == id { None } else { id };
+            }
             KeyCode::Char('1') => self.focus = Pane::Environments,
             KeyCode::Char('2') => self.focus = Pane::Projects,
             KeyCode::Char('3') => self.focus = Pane::Secrets,
@@ -229,7 +261,11 @@ impl App {
             Pane::Secrets => &mut self.secret_cursor,
         };
         if len > 0 {
-            *cursor = cursor.saturating_add_signed(step).min(len - 1);
+            let moved = cursor.saturating_add_signed(step).min(len - 1);
+            if self.focus == Pane::Secrets && moved != *cursor {
+                self.revealed = None;
+            }
+            *cursor = moved;
         }
     }
 
