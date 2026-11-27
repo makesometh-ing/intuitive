@@ -3,6 +3,7 @@
 //! A load result carries the project ID and environment slug it was requested for. A result for
 //! a selection that is no longer current is discarded.
 
+use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
@@ -45,6 +46,8 @@ pub struct App {
     pub project_cursor: usize,
     /// The row under the cursor in the Secrets pane.
     pub secret_cursor: usize,
+    /// The first visible row of the Secrets pane. The draw step updates it to keep the cursor row visible.
+    pub secret_top: Cell<usize>,
     pub secrets: Secrets,
     pub filter: String,
     /// A message about the startup selection, shown in the Status pane in place of `Ready`.
@@ -69,6 +72,7 @@ impl App {
             environment_cursor: 0,
             project_cursor: 0,
             secret_cursor: 0,
+            secret_top: Cell::new(0),
             secrets: Secrets::Loaded(Vec::new()),
             filter: "/".to_owned(),
             notice: None,

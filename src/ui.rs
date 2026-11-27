@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 
 use crate::app::{App, Pane, Secrets};
 
@@ -101,32 +101,54 @@ fn draw_list(
     frame.render_stateful_widget(list, area, &mut state);
 }
 
+/// The height of a secret row: a line of text between two borders.
+const SECRET_ROW_HEIGHT: u16 = 3;
+
 fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
     let location = match (app.selected_project(), app.environment_slug()) {
         (Some(project), Some(environment)) => format!(" [{} / {environment}]", project.name),
         _ => String::new(),
     };
-    let block = block(format!("Secrets (3){location}"), app.focus == Pane::Secrets);
-    let rows: Vec<Row> = match &app.secrets {
-        Secrets::Loaded(secrets) => secrets
-            .iter()
-            .map(|s| Row::new([s.path.clone(), s.key.clone(), MASK.to_owned()]))
-            .collect(),
-        Secrets::Loading | Secrets::Failed(_) => Vec::new(),
+    let focused = app.focus == Pane::Secrets;
+    let block = block(format!("Secrets (3){location}"), focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let Secrets::Loaded(secrets) = &app.secrets else {
+        return;
     };
-    let widths = [
-        Constraint::Percentage(25),
-        Constraint::Percentage(35),
-        Constraint::Fill(1),
-    ];
-    let header =
-        Row::new(["PATH", "NAME", "VALUE"]).style(Style::new().add_modifier(Modifier::BOLD));
-    let table = Table::new(rows, widths)
-        .header(header)
-        .block(block)
-        .row_highlight_style(Style::new().bg(CURSOR));
-    let mut state = TableState::default().with_selected(Some(app.secret_cursor));
-    frame.render_stateful_widget(table, area, &mut state);
+
+    // The first visible row moves only as far as needed to keep the cursor row visible.
+    let visible = usize::from((inner.height / SECRET_ROW_HEIGHT).max(1));
+    let mut top = app.secret_top.get().min(app.secret_cursor);
+    if app.secret_cursor >= top + visible {
+        top = app.secret_cursor + 1 - visible;
+    }
+    app.secret_top.set(top);
+
+    let rows = Layout::vertical(vec![Constraint::Length(SECRET_ROW_HEIGHT); visible]).split(inner);
+    for (i, (secret, row)) in secrets[top..].iter().zip(rows.iter()).enumerate() {
+        let border = if top + i == app.secret_cursor {
+            Style::new().fg(ACCENT)
+        } else {
+            Style::new().fg(Color::DarkGray)
+        };
+        let [path, name, value] = Layout::horizontal([
+            Constraint::Percentage(20),
+            Constraint::Percentage(30),
+            Constraint::Fill(1),
+        ])
+        .areas(*row);
+        for (text, cell) in [
+            (secret.path.as_str(), path),
+            (secret.key.as_str(), name),
+            (MASK, value),
+        ] {
+            frame.render_widget(
+                Paragraph::new(text).block(Block::bordered().border_style(border)),
+                cell,
+            );
+        }
+    }
 }
 
 fn status_text(app: &App) -> String {
