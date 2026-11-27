@@ -17,6 +17,10 @@ Edit `TICKETS.jsonl` with `jq`, or rewrite only the line of the ticket. Keep one
 
 Live runs against the user's Infisical instance are read-only. Show their terminal captures with values masked. Live project names, folder paths and key names are kept out of commits.
 
+## Rust coding rules
+
+When writing or reviewing Rust, follow `CODING_RULES.md`. The guide is copied verbatim from https://microsoft.github.io/rust-guidelines/agents/all.txt. Its license is in `CODING_RULES_LICENSE.md`. The `M-MIMALLOC-APPS` recommendation does not apply to this project. Follow the dependency approval requirement below.
+
 ## Dependencies
 
 Ratatui is the TUI library. Before you add any other dependency, research and rank the options. Then get the user's approval.
