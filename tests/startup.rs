@@ -6,6 +6,9 @@ use support::{Cli, Reply, Server, TOKEN, TempDir, Tui, cli_calls, print_capture,
 
 const PROJECTS: &str = r#"{"projects":[{"id":"p1","name":"payments","environments":[{"name":"Development","slug":"dev"}]}]}"#;
 const SECRETS: &str = r#"{"secrets":[]}"#;
+/// The stderr of `infisical login status --json` 0.45.15 when `INFISICAL_PROFILE` is set to an unknown profile.
+const PROFILE_ERROR: &str = "error: profile not found: profile 'does-not-exist' (selected via INFISICAL_PROFILE environment variable) does not exist. Run [infisical profile list] to see available profiles, or [infisical login --save-as does-not-exist] to create it";
+const USER_ERROR: &str = "Unable to read logged-in user details";
 
 /// Runs the binary until it exits, checks that it stayed out of full-screen mode, and returns its output.
 fn run_failing(dir: &TempDir, label: &str) -> String {
@@ -59,6 +62,28 @@ fn reports_a_signed_out_cli_without_requesting_the_token() {
     assert!(output.contains(
         "The Infisical CLI isn't signed in. Run `infisical login`, then start intuitive again."
     ));
+    assert!(
+        !cli_calls(dir.path())
+            .iter()
+            .any(|c| c.starts_with("user get token")),
+        "the token isn't requested"
+    );
+}
+
+#[test]
+fn reports_an_unknown_profile_with_each_line_of_the_cli_error() {
+    let dir = TempDir::new();
+    let mut cli = Cli::verified("0.45.15", "http://127.0.0.1:1");
+    cli.status = Reply::fail("", &format!("{PROFILE_ERROR}\n{USER_ERROR}\n"));
+    cli.write(dir.path());
+    let output = run_failing(&dir, "unknown profile").replace("\r\n", "\n");
+    assert!(output.contains(&format!(
+        "intuitive: The Infisical CLI couldn't read a login session:\n  {PROFILE_ERROR}\n  {USER_ERROR}\nFix the CLI session, then start intuitive again.\n"
+    )));
+    assert!(
+        !output.contains("infisical login status --json` failed"),
+        "the command isn't repeated"
+    );
     assert!(
         !cli_calls(dir.path())
             .iter()

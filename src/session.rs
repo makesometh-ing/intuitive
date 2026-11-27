@@ -34,6 +34,8 @@ pub enum SessionError {
     Expired,
     /// The CLI couldn't verify the session with the Infisical server.
     Unverified { domain: String, state: String },
+    /// `infisical login status --json` failed without JSON output. `lines` are the lines of its stderr.
+    Unreadable { lines: Vec<String> },
     /// A CLI command failed or returned output that can't be read.
     Command {
         command: &'static str,
@@ -68,6 +70,13 @@ impl fmt::Display for SessionError {
                     "The Infisical CLI couldn't verify the session with the server at {domain} (state: {state})."
                 )
             }
+            Self::Unreadable { lines } => {
+                writeln!(f, "The Infisical CLI couldn't read a login session:")?;
+                for line in lines {
+                    writeln!(f, "  {line}")?;
+                }
+                write!(f, "Fix the CLI session, then start intuitive again.")
+            }
             Self::Command { command, detail } => write!(f, "`{command}` failed: {detail}"),
         }
     }
@@ -101,8 +110,7 @@ pub fn load(version: &str) -> Result<Session, SessionError> {
     let output = run(STATUS, &["login", "status", "--json", "--silent"])?;
     output.check_supported(STATUS, version)?;
     // `login status` exits with status 1 when the session isn't authenticated, and still prints JSON.
-    let status: Status =
-        serde_json::from_str(&output.stdout).map_err(|_| output.failure(STATUS))?;
+    let status: Status = serde_json::from_str(&output.stdout).map_err(|_| output.unreadable())?;
     let session = status
         .sessions
         .into_iter()
@@ -167,6 +175,20 @@ impl Output {
             });
         }
         Ok(())
+    }
+
+    fn unreadable(&self) -> SessionError {
+        let lines: Vec<String> = self
+            .stderr
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if lines.is_empty() {
+            return self.failure(STATUS);
+        }
+        SessionError::Unreadable { lines }
     }
 
     fn failure(&self, command: &'static str) -> SessionError {
