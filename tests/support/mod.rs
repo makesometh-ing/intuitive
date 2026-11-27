@@ -291,7 +291,7 @@ pub struct Tui {
     output: Arc<Mutex<Vec<u8>>>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
-    _master: Box<dyn MasterPty + Send>,
+    master: Box<dyn MasterPty + Send>,
 }
 
 impl Tui {
@@ -365,7 +365,7 @@ impl Tui {
             output,
             writer,
             child,
-            _master: pair.master,
+            master: pair.master,
         }
     }
 
@@ -427,6 +427,27 @@ impl Tui {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Resizes the terminal to `rows` and `cols`. The binary receives `SIGWINCH`.
+    pub fn resize(&self, rows: u16, cols: u16) {
+        // The parser is resized first. The output that the binary writes after `SIGWINCH` is then
+        // parsed at the new size.
+        self.parser
+            .lock()
+            .expect("the screen isn't poisoned")
+            .set_size(
+                NonZeroU16::new(rows).expect("rows isn't zero"),
+                NonZeroU16::new(cols).expect("cols isn't zero"),
+            );
+        self.master
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("the pseudo-terminal can be resized");
     }
 
     /// Types `keys` into the terminal.
