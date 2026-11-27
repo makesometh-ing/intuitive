@@ -118,6 +118,9 @@ fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn status_text(app: &App) -> String {
+    if let Some(notice) = &app.notice {
+        return notice.clone();
+    }
     if app.projects.is_empty() {
         return "No projects found".to_owned();
     }

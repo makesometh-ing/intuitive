@@ -5,6 +5,7 @@
 
 mod api;
 mod app;
+mod config;
 mod session;
 mod ui;
 
@@ -33,6 +34,9 @@ fn main() -> ExitCode {
 
 /// Checks the CLI session and loads the projects before the full-screen TUI opens.
 fn start() -> Result<App, String> {
+    let cwd =
+        std::env::current_dir().map_err(|e| format!("The current directory can't be read: {e}"))?;
+    let initial = config::initial(&cwd, |name| std::env::var(name).ok())?;
     let version = session::cli_version().map_err(|e| e.to_string())?;
     eprintln!("Infisical CLI: {version}");
     let session = session::load(&version).map_err(|e| e.to_string())?;
@@ -44,7 +48,7 @@ fn start() -> Result<App, String> {
         }
         other => format!("The Infisical server at {api_url} can't be reached: {other}"),
     })?;
-    Ok(App::new(client, projects))
+    Ok(App::new(client, projects, initial))
 }
 
 fn fail(message: &str) -> ExitCode {

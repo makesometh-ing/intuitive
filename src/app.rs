@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use crate::api::{Client, Project, Secret};
+use crate::config::Initial;
 
 /// The pane that receives navigation keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,27 +39,58 @@ pub struct App {
     pub focus: Pane,
     pub secrets: Secrets,
     pub filter: String,
+    /// A message about the startup selection, shown in the Status pane in place of `Ready`.
+    pub notice: Option<String>,
     sender: Sender<Loaded>,
     receiver: Receiver<Loaded>,
 }
 
 impl App {
-    /// Creates the state with the first project selected and starts loading its secrets.
-    pub fn new(client: Client, projects: Vec<Project>) -> Self {
+    /// Creates the state with the `initial` selection and starts loading its secrets.
+    ///
+    /// Without an initial project, the first project is selected. A configured project or
+    /// environment that doesn't exist isn't replaced by another one: nothing is selected, and
+    /// [`App::notice`] says why.
+    pub fn new(client: Client, projects: Vec<Project>, initial: Initial) -> Self {
         let (sender, receiver) = mpsc::channel();
         let mut app = Self {
             client,
             project: None,
             environment: None,
             focus: Pane::Secrets,
-            secrets: Secrets::Loading,
+            secrets: Secrets::Loaded(Vec::new()),
             filter: "/".to_owned(),
+            notice: None,
             sender,
             receiver,
             projects,
         };
-        if !app.projects.is_empty() {
-            app.select_project(0);
+        let project = match &initial.project_id {
+            Some(id) => app.projects.iter().position(|p| &p.id == id),
+            None => (!app.projects.is_empty()).then_some(0),
+        };
+        let Some(project) = project else {
+            if let Some(id) = initial.project_id {
+                app.notice = Some(format!("Configured project {id} isn't available"));
+            }
+            return app;
+        };
+        match initial.environment {
+            None => app.select_project(project),
+            Some(slug) => {
+                app.project = Some(project);
+                match app.projects[project]
+                    .environments
+                    .iter()
+                    .position(|e| e.slug == slug)
+                {
+                    Some(environment) => app.select_environment(environment),
+                    None => {
+                        let name = app.projects[project].name.clone();
+                        app.notice = Some(format!("Configured environment {slug} isn't in {name}"));
+                    }
+                }
+            }
         }
         app
     }
