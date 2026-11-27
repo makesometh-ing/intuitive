@@ -2,6 +2,10 @@
 name = "intuitive"
 version = "0.1.0"
 edition = "2024"
+description = "A full-screen terminal browser for Infisical secrets"
+license = "AGPL-3.0-only"
+repository = "https://github.com/makesometh-ing/intuitive"
+readme = "README.md"
 
 [dependencies]
 ratatui = "0.30"
@@ -13,3 +17,8 @@ ureq = { version = "3", features = ["json"] }
 [dev-dependencies]
 portable-pty = "0.9"
 vt100 = "0.18"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
