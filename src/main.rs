@@ -1,3 +1,63 @@
-fn main() {
-    println!("Hello, world!");
+//! A full-screen terminal browser for Infisical secrets.
+//!
+//! The existing login of the `infisical` CLI is used. Projects, environments and secrets are read
+//! from the Infisical HTTP API.
+
+mod api;
+mod app;
+mod session;
+mod ui;
+
+use std::io::{self, Write};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+
+use crate::api::Client;
+use crate::app::App;
+
+fn main() -> ExitCode {
+    match start() {
+        Ok(app) => {
+            let result = ratatui::run(|terminal| run(terminal, app));
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(&format!("The terminal failed: {e}")),
+            }
+        }
+        Err(message) => fail(&message),
+    }
+}
+
+/// Checks the CLI session and loads the projects before the full-screen TUI opens.
+fn start() -> Result<App, String> {
+    let version = session::cli_version().map_err(|e| e.to_string())?;
+    eprintln!("Infisical CLI: {version}");
+    let session = session::load().map_err(|e| e.to_string())?;
+    let client = Client::new(session.api_url, &session.token);
+    let projects = client
+        .projects()
+        .map_err(|e| format!("The Infisical server returned an error for the project list: {e}"))?;
+    Ok(App::new(client, projects))
+}
+
+fn fail(message: &str) -> ExitCode {
+    let _ = writeln!(io::stderr(), "intuitive: {message}");
+    ExitCode::FAILURE
+}
+
+fn run(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<()> {
+    loop {
+        app.receive();
+        terminal.draw(|frame| ui::draw(frame, &app))?;
+        if event::poll(Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Char('q')
+        {
+            return Ok(());
+        }
+    }
 }

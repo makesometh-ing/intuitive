@@ -1,0 +1,327 @@
+//! Runs the compiled binary in a pseudo-terminal against a test CLI and a test HTTP server.
+//!
+//! Every dependency of a test is created by the test: a temporary directory, an `infisical` shell
+//! script that is the only executable in `PATH`, and an HTTP server on `127.0.0.1` in the test
+//! process. The screen is parsed by `vt100` from the bytes the binary writes to the terminal.
+
+#![allow(
+    dead_code,
+    reason = "each test binary uses a different part of the harness"
+)]
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::num::NonZeroU16;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+pub const TOKEN: &str = "test-token-3f9a";
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A temporary directory that is deleted when the test ends.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "intuitive-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).expect("the temporary directory can be created");
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Writes an `infisical` script to `dir` that prints `version`, a verified session for `domain` and [`TOKEN`].
+pub fn write_cli(dir: &Path, version: &str, domain: &str) {
+    let status = format!(
+        r#"{{"sessions":[{{"principalType":"user","status":"authenticated","domain":"{domain}","verification":{{"state":"verified"}}}}]}}"#
+    );
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n  \"--version\") echo 'infisical version {version}' ;;\n  \"login status --json --silent\") echo '{status}' ;;\n  \"user get token --plain --silent\") echo '{TOKEN}' ;;\n  *) echo \"unexpected arguments: $*\" >&2; exit 2 ;;\nesac\n"
+    );
+    let path = dir.join("infisical");
+    std::fs::write(&path, script).expect("the test CLI can be written");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+        .expect("the test CLI can be made executable");
+}
+
+/// A request received by the [`Server`].
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: HashMap<String, String>,
+    pub authorization: Option<String>,
+}
+
+/// A test HTTP server that returns a fixed JSON body for each route.
+pub struct Server {
+    pub url: String,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+impl Server {
+    /// Starts a server that returns `routes[path]` for a request with the Bearer token [`TOKEN`].
+    ///
+    /// A route is matched by path and by every query parameter in its key, for example
+    /// `/api/v4/secrets?environment=dev`. Other requests return 404, and requests with another
+    /// token return 401.
+    pub fn start(routes: Vec<(&str, String)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the test server can bind a port");
+        let url = format!(
+            "http://{}",
+            listener
+                .local_addr()
+                .expect("the test server has an address")
+        );
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let routes: Vec<(Request, String)> = routes
+            .into_iter()
+            .map(|(key, body)| (parse_target("GET", key), body))
+            .collect();
+        let log = Arc::clone(&requests);
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                respond(stream, &routes, &log);
+            }
+        });
+        Self { url, requests }
+    }
+
+    pub fn requests(&self) -> Vec<Request> {
+        self.requests
+            .lock()
+            .expect("the request log isn't poisoned")
+            .clone()
+    }
+}
+
+fn parse_target(method: &str, target: &str) -> Request {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let query = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split_once('=').unwrap_or((p, "")))
+        .map(|(k, v)| (k.to_owned(), v.replace("%2F", "/")))
+        .collect();
+    Request {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        query,
+        authorization: None,
+    }
+}
+
+fn respond(mut stream: TcpStream, routes: &[(Request, String)], log: &Mutex<Vec<Request>>) {
+    let mut reader = BufReader::new(stream.try_clone().expect("the stream can be cloned"));
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let mut parts = line.split_whitespace();
+    let mut request = parse_target(parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("authorization")
+        {
+            request.authorization = Some(value.trim().to_owned());
+        }
+    }
+    log.lock()
+        .expect("the request log isn't poisoned")
+        .push(request.clone());
+    let body = routes
+        .iter()
+        .find(|(route, _)| {
+            route.path == request.path
+                && route
+                    .query
+                    .iter()
+                    .all(|(k, v)| request.query.get(k) == Some(v))
+        })
+        .map(|(_, body)| body);
+    let (status, body) = match body {
+        _ if request.authorization.as_deref() != Some(&format!("Bearer {TOKEN}")) => {
+            ("401 Unauthorized", r#"{"message":"invalid token"}"#)
+        }
+        Some(body) => ("200 OK", body.as_str()),
+        None => ("404 Not Found", r#"{"message":"not found"}"#),
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+/// The compiled binary running in a pseudo-terminal.
+pub struct Tui {
+    parser: Arc<Mutex<vt100::Parser>>,
+    output: Arc<Mutex<Vec<u8>>>,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    _master: Box<dyn MasterPty + Send>,
+}
+
+impl Tui {
+    /// Starts the binary in `cwd` with `path_dir` as the only `PATH` entry.
+    pub fn start(cwd: &Path, path_dir: &Path, rows: u16, cols: u16) -> Self {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("a pseudo-terminal can be opened");
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_intuitive"));
+        command.env_clear();
+        command.env("PATH", path_dir);
+        command.env("HOME", cwd);
+        command.env("TERM", "xterm-256color");
+        command.cwd(cwd);
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .expect("the binary starts");
+        drop(pair.slave);
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+            NonZeroU16::new(rows).expect("rows isn't zero"),
+            NonZeroU16::new(cols).expect("cols isn't zero"),
+            0,
+        )));
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .expect("the terminal output can be read");
+        let (screen, raw) = (Arc::clone(&parser), Arc::clone(&output));
+        thread::spawn(move || {
+            let mut buffer = [0; 8192];
+            while let Ok(n) = reader.read(&mut buffer) {
+                if n == 0 {
+                    break;
+                }
+                raw.lock()
+                    .expect("the output isn't poisoned")
+                    .extend_from_slice(&buffer[..n]);
+                screen
+                    .lock()
+                    .expect("the screen isn't poisoned")
+                    .process(&buffer[..n]);
+            }
+        });
+        let writer = pair
+            .master
+            .take_writer()
+            .expect("the terminal input can be written");
+        Self {
+            parser,
+            output,
+            writer,
+            child,
+            _master: pair.master,
+        }
+    }
+
+    /// Returns the text of the screen.
+    pub fn screen(&self) -> String {
+        self.parser
+            .lock()
+            .expect("the screen isn't poisoned")
+            .screen()
+            .contents()
+    }
+
+    /// Returns whether the alternate screen, which full-screen mode uses, is active.
+    pub fn alternate_screen(&self) -> bool {
+        self.parser
+            .lock()
+            .expect("the screen isn't poisoned")
+            .screen()
+            .alternate_screen()
+    }
+
+    /// Returns every byte the binary has written to the terminal.
+    pub fn output(&self) -> String {
+        String::from_utf8_lossy(&self.output.lock().expect("the output isn't poisoned"))
+            .into_owned()
+    }
+
+    /// Waits until the screen contains every item of `texts`, and returns the screen.
+    pub fn wait_for(&self, texts: &[&str]) -> String {
+        let start = Instant::now();
+        loop {
+            let screen = self.screen();
+            if texts.iter().all(|t| screen.contains(t)) {
+                return screen;
+            }
+            assert!(
+                start.elapsed() < TIMEOUT,
+                "the screen didn't show {texts:?} within {TIMEOUT:?}:\n{screen}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Types `keys` into the terminal.
+    pub fn send(&mut self, keys: &str) {
+        self.writer
+            .write_all(keys.as_bytes())
+            .expect("the keys can be written");
+        self.writer.flush().expect("the keys can be flushed");
+    }
+
+    /// Waits until the binary exits, and returns whether it exited successfully.
+    pub fn wait_exit(&mut self) -> bool {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("the exit status can be read") {
+                // The reader thread can still be applying the last bytes of output.
+                thread::sleep(Duration::from_millis(100));
+                return status.success();
+            }
+            assert!(
+                start.elapsed() < TIMEOUT,
+                "the binary didn't exit within {TIMEOUT:?}:\n{}",
+                self.screen()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Tui {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+/// Prints `screen` between labelled rules, so `cargo test -- --nocapture` shows it as proof.
+pub fn print_capture(label: &str, screen: &str) {
+    println!("----- {label} -----\n{screen}\n----- end of {label} -----");
+}
