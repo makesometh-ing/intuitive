@@ -179,8 +179,10 @@ impl Server {
             .collect();
         let log = Arc::clone(&requests);
         thread::spawn(move || {
+            let routes = Arc::new(routes);
             for stream in listener.incoming().flatten() {
-                respond(stream, &routes, &log);
+                let (routes, log) = (Arc::clone(&routes), Arc::clone(&log));
+                thread::spawn(move || respond(stream, &routes, &log));
             }
         });
         Self { url, requests }
@@ -242,6 +244,21 @@ fn respond(mut stream: TcpStream, routes: &[(Request, String)], log: &Mutex<Vec<
                     .all(|(k, v)| request.query.get(k) == Some(v))
         })
         .map(|(_, body)| body);
+    // A body that starts with `DELAY <milliseconds>` and a newline is returned after that delay.
+    let body = body.map(|body| {
+        match body
+            .strip_prefix("DELAY ")
+            .and_then(|rest| rest.split_once('\n'))
+        {
+            Some((ms, rest)) => {
+                thread::sleep(Duration::from_millis(
+                    ms.parse().expect("the delay is a number of milliseconds"),
+                ));
+                rest
+            }
+            None => body.as_str(),
+        }
+    });
     let (status, body) = match body {
         _ if request.authorization.as_deref() != Some(&format!("Bearer {TOKEN}")) => {
             ("401 Unauthorized", r#"{"message":"invalid token"}"#)
@@ -251,7 +268,7 @@ fn respond(mut stream: TcpStream, routes: &[(Request, String)], log: &Mutex<Vec<
             body.trim_start_matches("HTTP "),
             r#"{"message":"test error"}"#,
         ),
-        Some(body) => ("200 OK", body.as_str()),
+        Some(body) => ("200 OK", body),
         None => ("404 Not Found", r#"{"message":"not found"}"#),
     };
     let _ = write!(
@@ -361,6 +378,26 @@ impl Tui {
             .expect("the screen isn't poisoned")
             .screen()
             .alternate_screen()
+    }
+
+    /// Returns the foreground and background colors of the first character of `text` on the screen.
+    pub fn colors_of(&self, text: &str) -> (vt100::Color, vt100::Color) {
+        let parser = self.parser.lock().expect("the screen isn't poisoned");
+        let screen = parser.screen();
+        let (_, cols) = screen.size();
+        for (row, line) in screen.rows(0, cols.get()).enumerate() {
+            if let Some(byte) = line.find(text) {
+                let col = line[..byte].chars().count();
+                let cell = screen
+                    .cell(
+                        u16::try_from(row).expect("the row fits"),
+                        u16::try_from(col).expect("the column fits"),
+                    )
+                    .expect("the cell exists");
+                return (cell.fgcolor(), cell.bgcolor());
+            }
+        }
+        panic!("the screen doesn't show {text:?}:\n{}", screen.contents());
     }
 
     /// Returns every byte the binary has written to the terminal.

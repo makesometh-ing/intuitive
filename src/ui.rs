@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, List, ListItem, Paragraph, Row, Table};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Row, Table, TableState};
 
 use crate::app::{App, Pane, Secrets};
 
@@ -15,6 +15,8 @@ use crate::app::{App, Pane, Secrets};
 pub const MASK: &str = "********";
 
 const ACCENT: Color = Color::Magenta;
+// A 256-color index, so the cursor row stays dark with every terminal theme.
+const CURSOR: Color = Color::Indexed(237);
 
 /// Draws all panes of `app` in `frame`.
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -38,6 +40,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         app.focus == Pane::Environments,
         environment_names,
         app.environment,
+        app.environment_cursor,
     );
     let project_names = app.projects.iter().map(|p| p.name.as_str()).collect();
     draw_list(
@@ -47,6 +50,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         app.focus == Pane::Projects,
         project_names,
         app.project,
+        app.project_cursor,
     );
     draw_secrets(frame, secrets, app);
     frame.render_widget(
@@ -75,6 +79,7 @@ fn draw_list(
     focused: bool,
     names: Vec<&str>,
     selected: Option<usize>,
+    cursor: usize,
 ) {
     let items: Vec<ListItem> = names
         .into_iter()
@@ -88,10 +93,12 @@ fn draw_list(
             }
         })
         .collect();
-    frame.render_widget(
-        List::new(items).block(block(title.to_owned(), focused)),
-        area,
-    );
+    // The cursor row has a background in every list, as in the Doppler TUI.
+    let list = List::new(items)
+        .block(block(title.to_owned(), focused))
+        .highlight_style(Style::new().bg(CURSOR));
+    let mut state = ListState::default().with_selected(Some(cursor));
+    frame.render_stateful_widget(list, area, &mut state);
 }
 
 fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
@@ -114,7 +121,12 @@ fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
     ];
     let header =
         Row::new(["PATH", "NAME", "VALUE"]).style(Style::new().add_modifier(Modifier::BOLD));
-    frame.render_widget(Table::new(rows, widths).header(header).block(block), area);
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(block)
+        .row_highlight_style(Style::new().bg(CURSOR));
+    let mut state = TableState::default().with_selected(Some(app.secret_cursor));
+    frame.render_stateful_widget(table, area, &mut state);
 }
 
 fn status_text(app: &App) -> String {

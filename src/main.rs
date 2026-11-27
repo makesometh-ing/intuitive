@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
 use crate::api::Client;
 use crate::app::App;
@@ -39,9 +39,11 @@ fn start() -> Result<App, String> {
     let initial = config::initial(&cwd, |name| std::env::var(name).ok())?;
     let version = session::cli_version().map_err(|e| e.to_string())?;
     eprintln!("Infisical CLI: {version}");
+    eprintln!("Checking the Infisical CLI session");
     let session = session::load(&version).map_err(|e| e.to_string())?;
     let api_url = session.api_url.clone();
     let client = Client::new(session.api_url, &session.token);
+    eprintln!("Loading projects from {api_url}");
     let projects = client.projects().map_err(|e| match e {
         ureq::Error::StatusCode(code) => {
             format!("The Infisical server at {api_url} returned HTTP {code} for the project list.")
@@ -63,7 +65,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<()> {
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
-            && key.code == KeyCode::Char('q')
+            && app.handle_key(key.code)
         {
             return Ok(());
         }

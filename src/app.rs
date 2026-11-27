@@ -6,6 +6,8 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
+use ratatui::crossterm::event::KeyCode;
+
 use crate::api::{Client, Project, Secret};
 use crate::config::Initial;
 
@@ -37,6 +39,12 @@ pub struct App {
     pub project: Option<usize>,
     pub environment: Option<usize>,
     pub focus: Pane,
+    /// The row under the cursor in the Environments pane.
+    pub environment_cursor: usize,
+    /// The row under the cursor in the Projects pane.
+    pub project_cursor: usize,
+    /// The row under the cursor in the Secrets pane.
+    pub secret_cursor: usize,
     pub secrets: Secrets,
     pub filter: String,
     /// A message about the startup selection, shown in the Status pane in place of `Ready`.
@@ -58,6 +66,9 @@ impl App {
             project: None,
             environment: None,
             focus: Pane::Secrets,
+            environment_cursor: 0,
+            project_cursor: 0,
+            secret_cursor: 0,
             secrets: Secrets::Loaded(Vec::new()),
             filter: "/".to_owned(),
             notice: None,
@@ -79,6 +90,7 @@ impl App {
             None => app.select_project(project),
             Some(slug) => {
                 app.project = Some(project);
+                app.project_cursor = project;
                 match app.projects[project]
                     .environments
                     .iter()
@@ -103,6 +115,8 @@ impl App {
     /// Selects the project at `index` and its default environment.
     pub fn select_project(&mut self, index: usize) {
         self.project = Some(index);
+        self.project_cursor = index;
+        self.environment_cursor = 0;
         let environments = &self.projects[index].environments;
         let default =
             environments
@@ -118,6 +132,7 @@ impl App {
             None => {
                 self.environment = None;
                 self.secrets = Secrets::Loaded(Vec::new());
+                self.secret_cursor = 0;
             }
         }
     }
@@ -130,7 +145,9 @@ impl App {
         let project_id = project.id.clone();
         let environment = project.environments[index].slug.clone();
         self.environment = Some(index);
+        self.environment_cursor = index;
         self.secrets = Secrets::Loading;
+        self.secret_cursor = 0;
         self.filter = "/".to_owned();
         let client = self.client.clone();
         let sender = self.sender.clone();
@@ -168,5 +185,51 @@ impl App {
         self.environment
             .and_then(|i| project.environments.get(i))
             .map(|e| e.slug.as_str())
+    }
+
+    /// Applies a key press. Returns `true` when the key quits the TUI.
+    pub fn handle_key(&mut self, key: KeyCode) -> bool {
+        match key {
+            KeyCode::Char('q') => return true,
+            KeyCode::Char('1') => self.focus = Pane::Environments,
+            KeyCode::Char('2') => self.focus = Pane::Projects,
+            KeyCode::Char('3') => self.focus = Pane::Secrets,
+            KeyCode::Char('j') | KeyCode::Down => self.move_cursor(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-1),
+            KeyCode::Enter => match self.focus {
+                Pane::Environments if self.environment_count() > 0 => {
+                    self.select_environment(self.environment_cursor)
+                }
+                Pane::Projects if !self.projects.is_empty() => {
+                    self.select_project(self.project_cursor)
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        false
+    }
+
+    fn move_cursor(&mut self, step: isize) {
+        let len = match self.focus {
+            Pane::Environments => self.environment_count(),
+            Pane::Projects => self.projects.len(),
+            Pane::Secrets => match &self.secrets {
+                Secrets::Loaded(secrets) => secrets.len(),
+                Secrets::Loading | Secrets::Failed(_) => 0,
+            },
+        };
+        let cursor = match self.focus {
+            Pane::Environments => &mut self.environment_cursor,
+            Pane::Projects => &mut self.project_cursor,
+            Pane::Secrets => &mut self.secret_cursor,
+        };
+        if len > 0 {
+            *cursor = cursor.saturating_add_signed(step).min(len - 1);
+        }
+    }
+
+    fn environment_count(&self) -> usize {
+        self.selected_project().map_or(0, |p| p.environments.len())
     }
 }
