@@ -8,7 +8,7 @@
 2. Read the ticket and `SPEC.md`. When the ticket and the spec conflict, stop and ask the user.
 3. Set `status` to `in-progress` and commit the change.
 4. Implement the ticket. When the work changes a decision in `SPEC.md`, update `SPEC.md` in the same commit.
-5. Post each item in `proof` in the chat: the test command, its output and the terminal capture. A build or an API response isn't proof of a working terminal interface.
+5. Post each item in `proof` in the chat. A screen capture is a PNG screenshot of a terminal window, for example made with `agent-desktop screenshot`. Open each screenshot for the user. Text copied from a terminal isn't a screen capture. A build or an API response isn't proof of a working terminal interface.
 6. Set `status` to `done` only when every `acceptance` item passes and every `proof` item is posted. Commit and push.
 
 Edit `TICKETS.jsonl` with `jq`, or rewrite only the line of the ticket. Keep one ticket on each line.
