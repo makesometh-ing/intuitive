@@ -35,11 +35,15 @@ fn main() -> ExitCode {
 fn start() -> Result<App, String> {
     let version = session::cli_version().map_err(|e| e.to_string())?;
     eprintln!("Infisical CLI: {version}");
-    let session = session::load().map_err(|e| e.to_string())?;
+    let session = session::load(&version).map_err(|e| e.to_string())?;
+    let api_url = session.api_url.clone();
     let client = Client::new(session.api_url, &session.token);
-    let projects = client
-        .projects()
-        .map_err(|e| format!("The Infisical server returned an error for the project list: {e}"))?;
+    let projects = client.projects().map_err(|e| match e {
+        ureq::Error::StatusCode(code) => {
+            format!("The Infisical server at {api_url} returned HTTP {code} for the project list.")
+        }
+        other => format!("The Infisical server at {api_url} can't be reached: {other}"),
+    })?;
     Ok(App::new(client, projects))
 }
 

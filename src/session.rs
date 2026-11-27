@@ -1,7 +1,7 @@
 //! Reads the existing Infisical login from the `infisical` CLI.
 //!
-//! The CLI is the only source of the session: this module never reads the CLI's credential store
-//! and never starts a login. `infisical login status --json` is called first. The token is read
+//! The CLI is the only source of the session. This module doesn't read the CLI's credential store
+//! and doesn't start a login. `infisical login status --json` is called first. The token is read
 //! only after a verified user session is found, because `infisical user get token` starts an
 //! interactive login when the session is missing or expired.
 
@@ -23,13 +23,22 @@ pub struct Session {
 pub enum SessionError {
     /// The `infisical` executable isn't in `PATH`.
     CliMissing,
+    /// The installed CLI doesn't support a command that intuitive runs.
+    Unsupported {
+        command: &'static str,
+        version: String,
+    },
+    /// The CLI doesn't have a user session.
+    NotSignedIn,
+    /// The user session of the CLI is expired.
+    Expired,
+    /// The CLI couldn't verify the session with the Infisical server.
+    Unverified { domain: String, state: String },
     /// A CLI command failed or returned output that can't be read.
     Command {
         command: &'static str,
         detail: String,
     },
-    /// The CLI doesn't report a verified user session.
-    NotSignedIn,
 }
 
 impl fmt::Display for SessionError {
@@ -39,11 +48,27 @@ impl fmt::Display for SessionError {
                 f,
                 "The Infisical CLI isn't installed. `infisical` wasn't found in PATH."
             ),
-            Self::Command { command, detail } => write!(f, "`{command}` failed: {detail}"),
+            Self::Unsupported { command, version } => {
+                write!(
+                    f,
+                    "The installed Infisical CLI ({version}) doesn't support `{command}`. Install a newer Infisical CLI."
+                )
+            }
             Self::NotSignedIn => write!(
                 f,
                 "The Infisical CLI isn't signed in. Run `infisical login`, then start intuitive again."
             ),
+            Self::Expired => write!(
+                f,
+                "The Infisical CLI session is expired. Run `infisical login`, then start intuitive again."
+            ),
+            Self::Unverified { domain, state } => {
+                write!(
+                    f,
+                    "The Infisical CLI couldn't verify the session with the server at {domain} (state: {state})."
+                )
+            }
+            Self::Command { command, detail } => write!(f, "`{command}` failed: {detail}"),
         }
     }
 }
@@ -59,38 +84,49 @@ const TOKEN: &str = "infisical user get token --plain";
 /// # Errors
 /// Returns [`SessionError::CliMissing`] when `infisical` isn't in `PATH`.
 pub fn cli_version() -> Result<String, SessionError> {
-    run(VERSION, &["--version"]).map(|out| out.trim().to_owned())
+    let output = run(VERSION, &["--version"])?;
+    if !output.success {
+        return Err(output.failure(VERSION));
+    }
+    Ok(output.stdout.trim().to_owned())
 }
 
 /// Returns the verified user session of the Infisical CLI.
 ///
+/// `version` is the output of [`cli_version`]. It is shown when the CLI doesn't support a command.
+///
 /// # Errors
-/// Returns [`SessionError::NotSignedIn`] when the CLI doesn't report a verified user session.
-pub fn load() -> Result<Session, SessionError> {
-    let status = run(STATUS, &["login", "status", "--json", "--silent"]).map_err(|e| match e {
-        // `login status` exits with status 1 when there isn't a session.
-        SessionError::Command { .. } => SessionError::NotSignedIn,
-        other => other,
-    })?;
-    let status: Status = serde_json::from_str(&status).map_err(|e| SessionError::Command {
-        command: STATUS,
-        detail: e.to_string(),
-    })?;
-    let domain = status
+/// Returns an error when the CLI doesn't have a verified user session, or when a command isn't supported.
+pub fn load(version: &str) -> Result<Session, SessionError> {
+    let output = run(STATUS, &["login", "status", "--json", "--silent"])?;
+    output.check_supported(STATUS, version)?;
+    // `login status` exits with status 1 when the session isn't authenticated, and still prints JSON.
+    let status: Status =
+        serde_json::from_str(&output.stdout).map_err(|_| output.failure(STATUS))?;
+    let session = status
         .sessions
         .into_iter()
-        .find(|s| {
-            s.principal_type.as_deref() == Some("user")
-                && s.status == "authenticated"
-                && s.verification
-                    .as_ref()
-                    .is_some_and(|v| v.state == "verified")
-        })
-        .map(|s| s.domain)
+        .find(|s| s.principal_type.as_deref() == Some("user"))
         .ok_or(SessionError::NotSignedIn)?;
-    let token = run(TOKEN, &["user", "get", "token", "--plain", "--silent"])?
-        .trim()
-        .to_owned();
+    let state = session.verification.map(|v| v.state).unwrap_or_default();
+    match session.status.as_str() {
+        "expired" => return Err(SessionError::Expired),
+        "authenticated" if state == "verified" => {}
+        "authenticated" => {
+            return Err(SessionError::Unverified {
+                domain: session.domain,
+                state,
+            });
+        }
+        _ => return Err(SessionError::NotSignedIn),
+    }
+
+    let output = run(TOKEN, &["user", "get", "token", "--plain", "--silent"])?;
+    output.check_supported(TOKEN, version)?;
+    if !output.success {
+        return Err(output.failure(TOKEN));
+    }
+    let token = output.stdout.trim().to_owned();
     if token.is_empty() {
         return Err(SessionError::Command {
             command: TOKEN,
@@ -98,7 +134,7 @@ pub fn load() -> Result<Session, SessionError> {
         });
     }
     Ok(Session {
-        api_url: api_url(&domain),
+        api_url: api_url(&session.domain),
         token,
     })
 }
@@ -111,7 +147,39 @@ fn api_url(domain: &str) -> String {
     )
 }
 
-fn run(command: &'static str, args: &[&str]) -> Result<String, SessionError> {
+struct Output {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+impl Output {
+    /// The CLI's command parser reports unknown commands and flags on stderr.
+    fn check_supported(&self, command: &'static str, version: &str) -> Result<(), SessionError> {
+        if !self.success
+            && (self.stderr.contains("unknown command")
+                || self.stderr.contains("unknown flag")
+                || self.stderr.contains("unknown shorthand flag"))
+        {
+            return Err(SessionError::Unsupported {
+                command,
+                version: version.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn failure(&self, command: &'static str) -> SessionError {
+        let detail = if self.stderr.trim().is_empty() {
+            "the command didn't print a readable result".to_owned()
+        } else {
+            self.stderr.trim().to_owned()
+        };
+        SessionError::Command { command, detail }
+    }
+}
+
+fn run(command: &'static str, args: &[&str]) -> Result<Output, SessionError> {
     let output = Command::new("infisical")
         .args(args)
         .stdin(Stdio::null())
@@ -126,16 +194,10 @@ fn run(command: &'static str, args: &[&str]) -> Result<String, SessionError> {
                 }
             }
         })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(SessionError::Command {
-            command,
-            detail: format!("{} {stderr}", output.status),
-        });
-    }
-    String::from_utf8(output.stdout).map_err(|e| SessionError::Command {
-        command,
-        detail: e.to_string(),
+    Ok(Output {
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
 }
 

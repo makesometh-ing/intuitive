@@ -1,0 +1,140 @@
+//! Startup diagnostics when the CLI, the session or the server can't be used.
+
+mod support;
+
+use support::{Cli, Reply, Server, TOKEN, TempDir, Tui, cli_calls, print_capture, session_json};
+
+const PROJECTS: &str = r#"{"projects":[{"id":"p1","name":"payments","environments":[{"name":"Development","slug":"dev"}]}]}"#;
+const SECRETS: &str = r#"{"secrets":[]}"#;
+
+/// Runs the binary until it exits, checks that it stayed out of full-screen mode, and returns its output.
+fn run_failing(dir: &TempDir, label: &str) -> String {
+    let mut tui = Tui::start(dir.path(), dir.path(), 24, 100);
+    assert!(
+        !tui.wait_exit(),
+        "{label}: the binary exits with a failure status"
+    );
+    let output = tui.output();
+    print_capture(label, output.trim_end());
+    assert!(
+        !output.contains("\x1b[?1049h"),
+        "{label}: the full-screen TUI isn't opened"
+    );
+    assert!(!output.contains(TOKEN), "{label}: the token isn't written");
+    output
+}
+
+#[test]
+fn reports_a_missing_cli() {
+    let dir = TempDir::new();
+    let output = run_failing(&dir, "CLI not in PATH");
+    assert!(
+        output.contains("The Infisical CLI isn't installed. `infisical` wasn't found in PATH.")
+    );
+}
+
+#[test]
+fn reports_an_unsupported_login_status_command_with_the_cli_version() {
+    let dir = TempDir::new();
+    let mut cli = Cli::verified("0.43.0", "http://127.0.0.1:1");
+    cli.status = Reply::fail("", "Error: unknown flag: --json");
+    cli.write(dir.path());
+    let output = run_failing(&dir, "login status --json not supported");
+    assert!(output.contains("The installed Infisical CLI (infisical version 0.43.0) doesn't support `infisical login status --json`."));
+    assert!(
+        !cli_calls(dir.path())
+            .iter()
+            .any(|c| c.starts_with("user get token")),
+        "the token isn't requested"
+    );
+}
+
+#[test]
+fn reports_a_signed_out_cli_without_requesting_the_token() {
+    let dir = TempDir::new();
+    let mut cli = Cli::verified("0.45.15", "http://127.0.0.1:1");
+    cli.status = Reply::fail(r#"{"sessions":[]}"#, "");
+    cli.write(dir.path());
+    let output = run_failing(&dir, "signed out");
+    assert!(output.contains(
+        "The Infisical CLI isn't signed in. Run `infisical login`, then start intuitive again."
+    ));
+    assert!(
+        !cli_calls(dir.path())
+            .iter()
+            .any(|c| c.starts_with("user get token")),
+        "the token isn't requested"
+    );
+}
+
+#[test]
+fn reports_an_expired_session_without_requesting_the_token() {
+    let dir = TempDir::new();
+    let mut cli = Cli::verified("0.45.15", "http://127.0.0.1:1");
+    cli.status = Reply::fail(
+        &session_json("expired", "http://127.0.0.1:1", "skipped"),
+        "",
+    );
+    cli.write(dir.path());
+    let output = run_failing(&dir, "expired session");
+    assert!(output.contains(
+        "The Infisical CLI session is expired. Run `infisical login`, then start intuitive again."
+    ));
+    assert!(
+        !cli_calls(dir.path())
+            .iter()
+            .any(|c| c.starts_with("user get token")),
+        "the token isn't requested"
+    );
+}
+
+#[test]
+fn reports_a_server_error_separately_from_login_errors() {
+    let dir = TempDir::new();
+    let server = Server::start(vec![(
+        "/api/v1/projects",
+        "HTTP 500 Internal Server Error".to_owned(),
+    )]);
+    Cli::verified("0.45.15", &server.url).write(dir.path());
+    let output = run_failing(&dir, "server returns HTTP 500");
+    assert!(output.contains(&format!(
+        "The Infisical server at {}/api returned HTTP 500 for the project list.",
+        server.url
+    )));
+    assert!(
+        !output.contains("infisical login"),
+        "the diagnostic isn't a login diagnostic"
+    );
+}
+
+#[test]
+fn reports_an_unreachable_server() {
+    let dir = TempDir::new();
+    // Port 1 on the loopback interface doesn't accept connections.
+    Cli::verified("0.45.15", "http://127.0.0.1:1").write(dir.path());
+    let output = run_failing(&dir, "server can't be reached");
+    assert!(output.contains("The Infisical server at http://127.0.0.1:1/api can't be reached"));
+    assert!(
+        !output.contains("infisical login"),
+        "the diagnostic isn't a login diagnostic"
+    );
+}
+
+#[test]
+fn starts_with_a_different_cli_version_that_supports_the_commands() {
+    let dir = TempDir::new();
+    let server = Server::start(vec![
+        ("/api/v1/projects", PROJECTS.to_owned()),
+        ("/api/v4/secrets", SECRETS.to_owned()),
+    ]);
+    Cli::verified("9.1.0", &server.url).write(dir.path());
+    let mut tui = Tui::start(dir.path(), dir.path(), 24, 100);
+    let screen = tui.wait_for(&["Ready", "* payments"]);
+    print_capture("CLI version 9.1.0", &screen);
+    assert!(
+        tui.output()
+            .contains("Infisical CLI: infisical version 9.1.0")
+    );
+    tui.send("q");
+    assert!(tui.wait_exit());
+}

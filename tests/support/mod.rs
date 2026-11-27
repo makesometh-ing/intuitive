@@ -53,16 +53,90 @@ impl Drop for TempDir {
 
 /// Writes an `infisical` script to `dir` that prints `version`, a verified session for `domain` and [`TOKEN`].
 pub fn write_cli(dir: &Path, version: &str, domain: &str) {
-    let status = format!(
-        r#"{{"sessions":[{{"principalType":"user","status":"authenticated","domain":"{domain}","verification":{{"state":"verified"}}}}]}}"#
-    );
-    let script = format!(
-        "#!/bin/sh\ncase \"$*\" in\n  \"--version\") echo 'infisical version {version}' ;;\n  \"login status --json --silent\") echo '{status}' ;;\n  \"user get token --plain --silent\") echo '{TOKEN}' ;;\n  *) echo \"unexpected arguments: $*\" >&2; exit 2 ;;\nesac\n"
-    );
-    let path = dir.join("infisical");
-    std::fs::write(&path, script).expect("the test CLI can be written");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-        .expect("the test CLI can be made executable");
+    Cli::verified(version, domain).write(dir);
+}
+
+/// The output of one command of the test CLI.
+pub struct Reply {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit: i32,
+}
+
+impl Reply {
+    pub fn ok(stdout: &str) -> Self {
+        Self {
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+            exit: 0,
+        }
+    }
+
+    pub fn fail(stdout: &str, stderr: &str) -> Self {
+        Self {
+            stdout: stdout.to_owned(),
+            stderr: stderr.to_owned(),
+            exit: 1,
+        }
+    }
+}
+
+/// The replies of the test `infisical` script. Each call is appended to `calls.log` in its directory.
+pub struct Cli {
+    pub version: Reply,
+    pub status: Reply,
+    pub token: Reply,
+}
+
+impl Cli {
+    /// A CLI with a verified user session for `domain`.
+    pub fn verified(version: &str, domain: &str) -> Self {
+        Self {
+            version: Reply::ok(&format!("infisical version {version}")),
+            status: Reply::ok(&session_json("authenticated", domain, "verified")),
+            token: Reply::ok(TOKEN),
+        }
+    }
+
+    pub fn write(&self, dir: &Path) {
+        let log = dir.join("calls.log");
+        let mut script = format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in\n",
+            log.display()
+        );
+        let commands = [
+            ("--version", &self.version),
+            ("login status --json --silent", &self.status),
+            ("user get token --plain --silent", &self.token),
+        ];
+        for (args, reply) in commands {
+            script.push_str(&format!(
+                "  \"{args}\") printf '%s\\n' '{}'; printf '%s' '{}' >&2; exit {} ;;\n",
+                reply.stdout, reply.stderr, reply.exit
+            ));
+        }
+        script.push_str("  *) echo \"unexpected arguments: $*\" >&2; exit 2 ;;\nesac\n");
+        let path = dir.join("infisical");
+        std::fs::write(&path, script).expect("the test CLI can be written");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("the test CLI can be made executable");
+    }
+}
+
+/// Returns the commands that the test CLI in `dir` received.
+pub fn cli_calls(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Returns `infisical login status --json` output with one user session.
+pub fn session_json(status: &str, domain: &str, verification: &str) -> String {
+    format!(
+        r#"{{"sessions":[{{"principalType":"user","status":"{status}","domain":"{domain}","verification":{{"state":"{verification}"}}}}]}}"#
+    )
 }
 
 /// A request received by the [`Server`].
@@ -168,6 +242,11 @@ fn respond(mut stream: TcpStream, routes: &[(Request, String)], log: &Mutex<Vec<
         _ if request.authorization.as_deref() != Some(&format!("Bearer {TOKEN}")) => {
             ("401 Unauthorized", r#"{"message":"invalid token"}"#)
         }
+        // A body of `HTTP <status>` returns that status with an error message.
+        Some(body) if body.starts_with("HTTP ") => (
+            body.trim_start_matches("HTTP "),
+            r#"{"message":"test error"}"#,
+        ),
         Some(body) => ("200 OK", body.as_str()),
         None => ("404 Not Found", r#"{"message":"not found"}"#),
     };
@@ -190,6 +269,17 @@ pub struct Tui {
 impl Tui {
     /// Starts the binary in `cwd` with `path_dir` as the only `PATH` entry.
     pub fn start(cwd: &Path, path_dir: &Path, rows: u16, cols: u16) -> Self {
+        Self::start_with_env(cwd, path_dir, rows, cols, &[])
+    }
+
+    /// Starts the binary like [`Tui::start`], with the extra environment variables in `env`.
+    pub fn start_with_env(
+        cwd: &Path,
+        path_dir: &Path,
+        rows: u16,
+        cols: u16,
+        env: &[(&str, &str)],
+    ) -> Self {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows,
@@ -203,6 +293,9 @@ impl Tui {
         command.env("PATH", path_dir);
         command.env("HOME", cwd);
         command.env("TERM", "xterm-256color");
+        for (name, value) in env {
+            command.env(name, value);
+        }
         command.cwd(cwd);
         let child = pair
             .slave
