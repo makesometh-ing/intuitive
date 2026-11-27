@@ -8,10 +8,22 @@
 2. Read the ticket and `SPEC.md`. When the ticket and the spec conflict, stop and ask the user.
 3. Set `status` to `in-progress` and commit the change.
 4. Implement the ticket. When the work changes a decision in `SPEC.md`, update `SPEC.md` in the same commit.
-5. Post each item in `proof` in the chat. A screen capture is a PNG screenshot of a terminal window, for example made with `agent-desktop screenshot`. Open each screenshot for the user. Text copied from a terminal isn't a screen capture. A build or an API response isn't proof of a working terminal interface.
+5. Post each item in `proof` in the chat. A build or an API response isn't proof of a working terminal interface. See "Terminal proof" below.
 6. Set `status` to `done` only when every `acceptance` item passes and every `proof` item is posted. Commit and push.
 
 Edit `TICKETS.jsonl` with `jq`, or rewrite only the line of the ticket. Keep one ticket on each line.
+
+## Terminal proof
+
+Automated tests run the compiled binary in a pseudo-terminal with test data. Keep these tests. For a screen capture, run the binary with test data in a background Rex session:
+
+1. Start the session with `rex new` and `--focus=false` where the command supports it. Don't ask a Rex app to display it.
+2. Send keys with `rex send` and `rex send-key`.
+3. Capture only the pane with `rex capture --format=html`.
+4. When the proof needs a PNG, render the HTML to PNG offscreen.
+5. Close the session.
+
+Don't open Ghostty or another terminal app, and don't drive visible windows with `agent-desktop`. When a PNG can't be made without opening a window, report that and post the HTML capture.
 
 ## Live data
 
