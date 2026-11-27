@@ -109,10 +109,14 @@ impl Cli {
             ("login status --json --silent", &self.status),
             ("user get token --plain --silent", &self.token),
         ];
+        // A single quote ends a single-quoted shell string. `'\''` writes a literal single quote.
+        let quote = |text: &str| text.replace('\'', r"'\''");
         for (args, reply) in commands {
             script.push_str(&format!(
                 "  \"{args}\") printf '%s\\n' '{}'; printf '%s' '{}' >&2; exit {} ;;\n",
-                reply.stdout, reply.stderr, reply.exit
+                quote(&reply.stdout),
+                quote(&reply.stderr),
+                reply.exit
             ));
         }
         script.push_str("  *) echo \"unexpected arguments: $*\" >&2; exit 2 ;;\nesac\n");
