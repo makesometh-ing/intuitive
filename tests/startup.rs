@@ -10,8 +10,8 @@ const SECRETS: &str = r#"{"secrets":[]}"#;
 const PROFILE_ERROR: &str = "error: profile not found: profile 'does-not-exist' (selected via INFISICAL_PROFILE environment variable) does not exist. Run [infisical profile list] to see available profiles, or [infisical login --save-as does-not-exist] to create it";
 const USER_ERROR: &str = "Unable to read logged-in user details";
 
-/// Runs the binary until it exits, checks that it stayed out of full-screen mode, and returns its output.
-fn run_failing(dir: &TempDir, label: &str) -> String {
+/// Runs the binary until it exits with a failure status, and returns its output.
+fn run_to_failure(dir: &TempDir, label: &str) -> String {
     let mut tui = Tui::start(dir.path(), dir.path(), 24, 100);
     assert!(
         !tui.wait_exit(),
@@ -19,11 +19,31 @@ fn run_failing(dir: &TempDir, label: &str) -> String {
     );
     let output = tui.output();
     print_capture(label, output.trim_end());
+    assert!(!output.contains(TOKEN), "{label}: the token isn't written");
+    output
+}
+
+/// Runs the binary until it exits, checks that it stayed out of full-screen mode, and returns its output.
+fn run_failing(dir: &TempDir, label: &str) -> String {
+    let output = run_to_failure(dir, label);
     assert!(
         !output.contains("\x1b[?1049h"),
         "{label}: the full-screen TUI isn't opened"
     );
-    assert!(!output.contains(TOKEN), "{label}: the token isn't written");
+    output
+}
+
+/// Runs the binary until it exits after the project list fails, checks that the full-screen TUI
+/// was closed before the diagnostic, and returns its output.
+fn run_failing_projects(dir: &TempDir, label: &str) -> String {
+    let output = run_to_failure(dir, label);
+    let closed = output
+        .rfind("\x1b[?1049l")
+        .unwrap_or_else(|| panic!("{label}: the full-screen TUI is closed"));
+    assert!(
+        output[closed..].contains("intuitive: The Infisical server"),
+        "{label}: the diagnostic is written after the terminal is restored"
+    );
     output
 }
 
@@ -121,7 +141,7 @@ fn reports_a_server_error_separately_from_login_errors() {
         "HTTP 500 Internal Server Error".to_owned(),
     )]);
     Cli::verified("0.45.15", &server.url).write(dir.path());
-    let output = run_failing(&dir, "server returns HTTP 500");
+    let output = run_failing_projects(&dir, "server returns HTTP 500");
     assert!(output.contains(&format!(
         "The Infisical server at {}/api returned HTTP 500 for the project list.",
         server.url
@@ -137,7 +157,7 @@ fn reports_an_unreachable_server() {
     let dir = TempDir::new();
     // Port 1 on the loopback interface doesn't accept connections.
     Cli::verified("0.45.15", "http://127.0.0.1:1").write(dir.path());
-    let output = run_failing(&dir, "server can't be reached");
+    let output = run_failing_projects(&dir, "server can't be reached");
     assert!(output.contains("The Infisical server at http://127.0.0.1:1/api can't be reached"));
     assert!(
         !output.contains("infisical login"),
@@ -162,4 +182,47 @@ fn starts_with_a_different_cli_version_that_supports_the_commands() {
     );
     tui.send("q");
     assert!(tui.wait_exit());
+}
+
+#[test]
+fn opens_the_tui_before_the_project_list_arrives() {
+    let dir = TempDir::new();
+    let server = Server::start(vec![
+        ("/api/v1/projects", format!("DELAY 3000\n{PROJECTS}")),
+        ("/api/v4/secrets", SECRETS.to_owned()),
+    ]);
+    Cli::verified("0.45.15", &server.url).write(dir.path());
+    let mut tui = Tui::start(dir.path(), dir.path(), 24, 100);
+    let screen = tui.wait_for(&["Loading projects", "Environments (1)"]);
+    print_capture("project list delayed", &screen);
+    assert!(
+        !screen.contains("payments") && !screen.contains("Development"),
+        "the Projects and Environments panes are empty"
+    );
+    tui.send("2\r?");
+    let screen = tui.wait_for(&["Press ? or Esc to close"]);
+    print_capture("help while the project list is delayed", &screen);
+    tui.send("?");
+    let screen = tui.wait_for(&["Ready", "* payments", "* Development"]);
+    print_capture("project list arrived", &screen);
+    tui.send("q");
+    assert!(tui.wait_exit());
+}
+
+#[test]
+fn quits_before_the_project_list_arrives() {
+    let dir = TempDir::new();
+    let server = Server::start(vec![(
+        "/api/v1/projects",
+        format!("DELAY 10000\n{PROJECTS}"),
+    )]);
+    Cli::verified("0.45.15", &server.url).write(dir.path());
+    let mut tui = Tui::start(dir.path(), dir.path(), 24, 100);
+    tui.wait_for(&["Loading projects"]);
+    tui.send("q");
+    assert!(tui.wait_exit(), "q exits with a success status");
+    assert!(
+        tui.output().contains("\x1b[?1049l"),
+        "the terminal is restored"
+    );
 }

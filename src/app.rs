@@ -1,4 +1,4 @@
-//! Holds the state of the TUI and loads secrets in a worker thread.
+//! Holds the state of the TUI. Projects and secrets are loaded in worker threads.
 //!
 //! A load result carries the project ID and environment slug it was requested for. A result for
 //! a selection that is no longer current is discarded.
@@ -58,6 +58,9 @@ struct Loaded {
     result: Result<Listing, String>,
 }
 
+/// Receives the project list, or the diagnostic when it can't be loaded.
+pub type ProjectList = Receiver<Result<Vec<Project>, String>>;
+
 /// The state of the TUI.
 pub struct App {
     client: Client,
@@ -87,19 +90,18 @@ pub struct App {
     pub message: Option<String>,
     /// A message about the startup selection, shown in the Status pane in place of `Ready`.
     pub notice: Option<String>,
+    /// The project list result, until it arrives. The initial selection is applied when it arrives.
+    pending_projects: Option<(ProjectList, Initial)>,
     sender: Sender<Loaded>,
     receiver: Receiver<Loaded>,
 }
 
 impl App {
-    /// Creates the state with the `initial` selection and starts loading its secrets.
-    ///
-    /// Without an initial project, the first project is selected. A configured project or
-    /// environment that doesn't exist isn't replaced by another one: nothing is selected, and
-    /// [`App::notice`] says why.
-    pub fn new(client: Client, projects: Vec<Project>, initial: Initial) -> Self {
+    /// Creates the state. The `initial` selection is applied when the project list arrives from
+    /// `projects`.
+    pub fn new(client: Client, projects: ProjectList, initial: Initial) -> Self {
         let (sender, receiver) = mpsc::channel();
-        let mut app = Self {
+        Self {
             client,
             project: None,
             environment: None,
@@ -116,39 +118,54 @@ impl App {
             column: Column::Path,
             message: None,
             notice: None,
+            pending_projects: Some((projects, initial)),
             sender,
             receiver,
-            projects,
-        };
+            projects: Vec::new(),
+        }
+    }
+
+    /// Returns whether the project list hasn't arrived yet.
+    pub fn loading_projects(&self) -> bool {
+        self.pending_projects.is_some()
+    }
+
+    /// Sets the project list and selects the `initial` project and environment.
+    ///
+    /// Without an initial project, the first project is selected. A configured project or
+    /// environment that doesn't exist isn't replaced by another one: nothing is selected, and
+    /// [`App::notice`] says why.
+    fn set_projects(&mut self, projects: Vec<Project>, initial: Initial) {
+        self.projects = projects;
         let project = match &initial.project_id {
-            Some(id) => app.projects.iter().position(|p| &p.id == id),
-            None => (!app.projects.is_empty()).then_some(0),
+            Some(id) => self.projects.iter().position(|p| &p.id == id),
+            None => (!self.projects.is_empty()).then_some(0),
         };
         let Some(project) = project else {
             if let Some(id) = initial.project_id {
-                app.notice = Some(format!("Configured project {id} isn't available"));
+                self.notice = Some(format!("Configured project {id} isn't available"));
             }
-            return app;
+            return;
         };
         match initial.environment {
-            None => app.select_project(project),
+            None => self.select_project(project),
             Some(slug) => {
-                app.project = Some(project);
-                app.project_cursor = project;
-                match app.projects[project]
+                self.project = Some(project);
+                self.project_cursor = project;
+                match self.projects[project]
                     .environments
                     .iter()
                     .position(|e| e.slug == slug)
                 {
-                    Some(environment) => app.select_environment(environment),
+                    Some(environment) => self.select_environment(environment),
                     None => {
-                        let name = app.projects[project].name.clone();
-                        app.notice = Some(format!("Configured environment {slug} isn't in {name}"));
+                        let name = self.projects[project].name.clone();
+                        self.notice =
+                            Some(format!("Configured environment {slug} isn't in {name}"));
                     }
                 }
             }
         }
-        app
     }
 
     /// Returns the selected project.
@@ -218,7 +235,16 @@ impl App {
     }
 
     /// Applies the load results that have arrived since the last call.
-    pub fn receive(&mut self) {
+    ///
+    /// # Errors
+    /// Returns the diagnostic when the project list can't be loaded.
+    pub fn receive(&mut self) -> Result<(), String> {
+        if let Some((projects, _)) = &self.pending_projects
+            && let Ok(projects) = projects.try_recv()
+            && let Some((_, initial)) = self.pending_projects.take()
+        {
+            self.set_projects(projects?, initial);
+        }
         while let Ok(loaded) = self.receiver.try_recv() {
             let current = self.selected_project().map(|p| p.id.as_str())
                 == Some(loaded.project_id.as_str())
@@ -231,6 +257,7 @@ impl App {
                 };
             }
         }
+        Ok(())
     }
 
     /// Returns the secret under the cursor in the Secrets pane.

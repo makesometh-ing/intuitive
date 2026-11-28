@@ -12,6 +12,8 @@ mod ui;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use ratatui::DefaultTerminal;
@@ -25,7 +27,8 @@ fn main() -> ExitCode {
         Ok(app) => {
             let result = ratatui::run(|terminal| run(terminal, app));
             match result {
-                Ok(()) => ExitCode::SUCCESS,
+                Ok(None) => ExitCode::SUCCESS,
+                Ok(Some(message)) => fail(&message),
                 Err(e) => fail(&format!("The terminal failed: {e}")),
             }
         }
@@ -33,7 +36,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Checks the CLI session and loads the projects before the full-screen TUI opens.
+/// Checks the CLI session before the full-screen TUI opens, and starts loading the projects.
 fn start() -> Result<App, String> {
     let cwd =
         std::env::current_dir().map_err(|e| format!("The current directory can't be read: {e}"))?;
@@ -45,13 +48,21 @@ fn start() -> Result<App, String> {
     let api_url = session.api_url.clone();
     let client = Client::new(session.api_url, &session.token);
     eprintln!("Loading projects from {api_url}");
-    let projects = client.projects().map_err(|e| match e {
-        ureq::Error::StatusCode(code) => {
-            format!("The Infisical server at {api_url} returned HTTP {code} for the project list.")
-        }
-        other => format!("The Infisical server at {api_url} can't be reached: {other}"),
-    })?;
-    Ok(App::new(client, projects, initial))
+    let (sender, receiver) = mpsc::channel();
+    let worker = client.clone();
+    thread::spawn(move || {
+        let projects = worker.projects().map_err(|e| match e {
+            ureq::Error::StatusCode(code) => {
+                format!(
+                    "The Infisical server at {api_url} returned HTTP {code} for the project list."
+                )
+            }
+            other => format!("The Infisical server at {api_url} can't be reached: {other}"),
+        });
+        // The receiver is dropped when the TUI quits.
+        let _ = sender.send(projects);
+    });
+    Ok(App::new(client, receiver, initial))
 }
 
 fn fail(message: &str) -> ExitCode {
@@ -59,16 +70,19 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn run(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<()> {
+/// Runs the TUI until `q`. Returns the diagnostic when the project list can't be loaded.
+fn run(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<Option<String>> {
     loop {
-        app.receive();
+        if let Err(message) = app.receive() {
+            return Ok(Some(message));
+        }
         terminal.draw(|frame| ui::draw(frame, &app))?;
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
             && app.handle_key(key.code)
         {
-            return Ok(());
+            return Ok(None);
         }
     }
 }

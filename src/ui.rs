@@ -417,6 +417,9 @@ fn status_text(app: &App) -> String {
     if let Some(message) = &app.message {
         return message.clone();
     }
+    if app.loading_projects() {
+        return "Loading projects".to_owned();
+    }
     if app.projects.is_empty() {
         return "No projects found".to_owned();
     }
