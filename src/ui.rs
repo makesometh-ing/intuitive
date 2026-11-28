@@ -287,8 +287,7 @@ fn draw_form(frame: &mut Frame, area: Rect, form: &Form) {
         }
     }
     frame.render_widget(
-        Paragraph::new("Enter save  Esc cancel  Tab next  Shift-Tab previous")
-            .style(hint_style()),
+        Paragraph::new("Enter save  Esc cancel  Tab next  Shift-Tab previous").style(hint_style()),
         rows[6],
     );
 }
