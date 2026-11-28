@@ -5,8 +5,10 @@
 
 mod api;
 mod app;
+mod changes;
 mod clipboard;
 mod config;
+mod form;
 mod session;
 mod ui;
 
@@ -80,7 +82,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<Option<String
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
-            && app.handle_key(key.code)
+            && app.handle_key(key)
         {
             return Ok(None);
         }

@@ -7,11 +7,13 @@ use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use ratatui::crossterm::event::KeyCode;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::api::{Client, Project, Secret};
+use crate::changes::{self, Change, Progress, Synced};
 use crate::clipboard;
 use crate::config::Initial;
+use crate::form::{self, Form};
 
 /// The pane that receives navigation keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +51,15 @@ pub struct Listing {
 pub enum Entry<'a> {
     /// A folder path, followed by the rows of the secrets in that folder.
     Path(&'a str),
-    Secret(&'a Secret),
+    /// A secret as it will be after the sync, with its pending change.
+    Secret(&'a Secret, Option<&'a Change>),
+}
+
+/// A pop-over that receives the keys.
+pub enum Dialog {
+    Form(Form),
+    /// The list of pending changes, before the sync.
+    Confirm,
 }
 
 struct Loaded {
@@ -90,6 +100,14 @@ pub struct App {
     pub message: Option<String>,
     /// A message about the startup selection, shown in the Status pane in place of `Ready`.
     pub notice: Option<String>,
+    /// The pending changes of the selected environment, in the order they were made.
+    pub changes: Vec<Change>,
+    pub dialog: Option<Dialog>,
+    /// The change that is being sent, counted from 1, and the number of changes in the sync.
+    pub syncing: Option<(usize, usize)>,
+    sync_receiver: Option<Receiver<Progress>>,
+    /// The number of secrets added on this laptop, used for their `local-` IDs.
+    added: usize,
     /// The project list result, until it arrives. The initial selection is applied when it arrives.
     pending_projects: Option<(ProjectList, Initial)>,
     sender: Sender<Loaded>,
@@ -118,6 +136,11 @@ impl App {
             column: Column::Path,
             message: None,
             notice: None,
+            changes: Vec::new(),
+            dialog: None,
+            syncing: None,
+            sync_receiver: None,
+            added: 0,
             pending_projects: Some((projects, initial)),
             sender,
             receiver,
@@ -192,6 +215,7 @@ impl App {
             Some(environment) => self.select_environment(environment),
             None => {
                 self.environment = None;
+                self.changes.clear();
                 self.secrets = Secrets::Loaded(Listing::default());
                 self.secret_cursor = 0;
                 self.revealed = None;
@@ -208,11 +232,17 @@ impl App {
         let environment = project.environments[index].slug.clone();
         self.environment = Some(index);
         self.environment_cursor = index;
-        self.secrets = Secrets::Loading;
         self.secret_cursor = 0;
         self.revealed = None;
         self.filter = "/".to_owned();
         self.filter_input = None;
+        self.changes.clear();
+        self.load(project_id, environment);
+    }
+
+    /// Starts loading the secrets and folders of `environment` in `project_id`.
+    fn load(&mut self, project_id: String, environment: String) {
+        self.secrets = Secrets::Loading;
         let client = self.client.clone();
         let sender = self.sender.clone();
         thread::spawn(move || {
@@ -245,6 +275,20 @@ impl App {
         {
             self.set_projects(projects?, initial);
         }
+        let mut done = None;
+        if let Some(receiver) = &self.sync_receiver {
+            while let Ok(progress) = receiver.try_recv() {
+                match progress {
+                    Progress::Sending(index) => {
+                        self.syncing = self.syncing.map(|(_, total)| (index, total));
+                    }
+                    Progress::Done(results) => done = Some(results),
+                }
+            }
+        }
+        if let Some(results) = done {
+            self.finish_sync(results);
+        }
         while let Ok(loaded) = self.receiver.try_recv() {
             let current = self.selected_project().map(|p| p.id.as_str())
                 == Some(loaded.project_id.as_str())
@@ -252,7 +296,10 @@ impl App {
             if current {
                 self.revealed = None;
                 self.secrets = match loaded.result {
-                    Ok(listing) => Secrets::Loaded(listing),
+                    Ok(listing) => {
+                        rebind(&mut self.changes, &listing.secrets);
+                        Secrets::Loaded(listing)
+                    }
                     Err(e) => Secrets::Failed(e),
                 };
             }
@@ -263,7 +310,7 @@ impl App {
     /// Returns the secret under the cursor in the Secrets pane.
     pub fn cursor_secret(&self) -> Option<&Secret> {
         match self.entries().get(self.secret_cursor) {
-            Some(Entry::Secret(secret)) => Some(secret),
+            Some(Entry::Secret(secret, _)) => Some(secret),
             Some(Entry::Path(_)) | None => None,
         }
     }
@@ -285,9 +332,10 @@ impl App {
         let Secrets::Loaded(listing) = &self.secrets else {
             return Vec::new();
         };
+        let rows = self.rows();
         let mut paths: Vec<&str> = std::iter::once("/")
             .chain(listing.folders.iter().map(String::as_str))
-            .chain(listing.secrets.iter().map(|s| s.path.as_str()))
+            .chain(rows.iter().map(|(s, _)| s.path.as_str()))
             .filter(|path| in_filter(path, &self.filter))
             .collect();
         paths.sort_unstable();
@@ -296,20 +344,36 @@ impl App {
         for path in paths {
             entries.push(Entry::Path(path));
             entries.extend(
-                listing
-                    .secrets
-                    .iter()
-                    .filter(|s| s.path == path)
-                    .map(Entry::Secret),
+                rows.iter()
+                    .filter(|(s, _)| s.path == path)
+                    .map(|(s, c)| Entry::Secret(s, *c)),
             );
         }
         entries
     }
 
+    /// Returns every secret of the environment as it will be after the sync, sorted by path and
+    /// name, with its pending change.
+    fn rows(&self) -> Vec<(&Secret, Option<&Change>)> {
+        let Secrets::Loaded(listing) = &self.secrets else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(&Secret, Option<&Change>)> = listing
+            .secrets
+            .iter()
+            .filter(|s| !self.changes.iter().any(|c| c.id() == s.id))
+            .map(|s| (s, None))
+            .chain(self.changes.iter().map(|c| (c.shown(), Some(c))))
+            .collect();
+        rows.sort_by(|a, b| (&a.0.path, &a.0.key).cmp(&(&b.0.path, &b.0.key)));
+        rows
+    }
+
     /// Applies a key press. Returns `true` when the key quits the TUI.
     ///
-    /// While help is open, only `?`, Esc and `q` act.
-    pub fn handle_key(&mut self, key: KeyCode) -> bool {
+    /// While help is open, only `?`, Esc and `q` act. During a sync, only `?` acts.
+    pub fn handle_key(&mut self, event: KeyEvent) -> bool {
+        let key = event.code;
         if let Some(input) = &mut self.filter_input {
             match key {
                 KeyCode::Enter => {
@@ -328,14 +392,27 @@ impl App {
         }
         if self.help {
             match key {
-                KeyCode::Char('q') => return true,
+                KeyCode::Char('q') if self.syncing.is_none() => return true,
                 KeyCode::Char('?') | KeyCode::Esc => self.help = false,
                 _ => {}
             }
             return false;
         }
+        if self.syncing.is_some() {
+            self.help = key == KeyCode::Char('?');
+            return false;
+        }
+        if let Some(dialog) = self.dialog.take() {
+            self.dialog_key(dialog, event);
+            return false;
+        }
         self.message = None;
         match key {
+            KeyCode::Char('a') if self.focus == Pane::Secrets => self.open_add(),
+            KeyCode::Char('e') if self.focus == Pane::Secrets => self.open_edit(),
+            KeyCode::Char('d') if self.focus == Pane::Secrets => self.delete(),
+            KeyCode::Char('u') if self.focus == Pane::Secrets => self.undo(),
+            KeyCode::Char('s') if !self.changes.is_empty() => self.dialog = Some(Dialog::Confirm),
             KeyCode::Char('q') => return true,
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('h') if self.focus == Pane::Secrets => {
@@ -379,6 +456,268 @@ impl App {
             _ => {}
         }
         false
+    }
+
+    fn dialog_key(&mut self, dialog: Dialog, event: KeyEvent) {
+        let control = event.modifiers.contains(KeyModifiers::CONTROL);
+        match dialog {
+            Dialog::Form(mut form) => {
+                match event.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Enter => {
+                        self.dialog = self.save(form).map(Dialog::Form);
+                        return;
+                    }
+                    KeyCode::Tab | KeyCode::Down => form.focus(1),
+                    KeyCode::BackTab | KeyCode::Up => form.focus(-1),
+                    KeyCode::Char('j') if control => form.focus(1),
+                    KeyCode::Char('k') if control => form.focus(-1),
+                    KeyCode::Left => form.move_caret(-1),
+                    KeyCode::Right => form.move_caret(1),
+                    KeyCode::Backspace => form.backspace(),
+                    KeyCode::Char(c)
+                        if !control && !event.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        form.insert(c.encode_utf8(&mut [0; 4]));
+                    }
+                    _ => {}
+                }
+                self.dialog = Some(Dialog::Form(form));
+            }
+            Dialog::Confirm => match event.code {
+                KeyCode::Enter => self.start_sync(),
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                _ => self.dialog = Some(Dialog::Confirm),
+            },
+        }
+    }
+
+    /// Opens the add pop-over with the path of the row under the cursor.
+    fn open_add(&mut self) {
+        if self.environment.is_none() || !matches!(self.secrets, Secrets::Loaded(_)) {
+            return;
+        }
+        let path = match self.entries().get(self.secret_cursor) {
+            Some(Entry::Path(path)) => (*path).to_owned(),
+            Some(Entry::Secret(secret, _)) => secret.path.clone(),
+            None => self.filter.clone(),
+        };
+        self.dialog = Some(Dialog::Form(Form::new(None, &path, "", "")));
+    }
+
+    /// Returns the secret under the cursor and its pending change.
+    fn cursor_row(&self) -> Option<(Secret, Option<Change>)> {
+        match self.entries().get(self.secret_cursor) {
+            Some(Entry::Secret(secret, change)) => Some(((*secret).clone(), change.cloned())),
+            Some(Entry::Path(_)) | None => None,
+        }
+    }
+
+    /// Opens the edit pop-over for the secret under the cursor.
+    fn open_edit(&mut self) {
+        match self.cursor_row() {
+            Some((secret, Some(Change::Delete(_)))) => {
+                self.message = Some(format!(
+                    "{} will be deleted. Press u first to edit it",
+                    secret.key
+                ));
+            }
+            Some((secret, _)) => {
+                self.dialog = Some(Dialog::Form(Form::new(
+                    Some(secret.id.clone()),
+                    &secret.path,
+                    &secret.key,
+                    &secret.value,
+                )));
+            }
+            None => {}
+        }
+    }
+
+    /// Marks the secret under the cursor for deletion at the next sync.
+    fn delete(&mut self) {
+        let Some((secret, change)) = self.cursor_row() else {
+            return;
+        };
+        let index = self.changes.iter().position(|c| c.id() == secret.id);
+        match (change, index) {
+            (Some(Change::Add(_)), Some(index)) => {
+                self.changes.remove(index);
+            }
+            (Some(Change::Edit { original, .. }), Some(index)) => {
+                self.changes[index] = Change::Delete(original);
+            }
+            (None, _) => self.changes.push(Change::Delete(secret)),
+            _ => {}
+        }
+        self.revealed = None;
+    }
+
+    /// Removes the pending change of the secret under the cursor.
+    fn undo(&mut self) {
+        if let Some((secret, Some(_))) = self.cursor_row() {
+            self.changes.retain(|c| c.id() != secret.id);
+            self.put_cursor_on(&secret.id);
+        }
+    }
+
+    /// Saves the pop-over as a pending change. Returns the pop-over with an error when a field
+    /// isn't valid.
+    fn save(&mut self, mut form: Form) -> Option<Form> {
+        let path = normalize_path(&form.fields[form::PATH]);
+        let key = form.fields[form::NAME].clone();
+        let error = if key.is_empty() {
+            Some("Enter a name".to_owned())
+        } else if key.chars().any(char::is_whitespace) {
+            Some("A name can't contain whitespace".to_owned())
+        } else if self
+            .rows()
+            .iter()
+            .any(|(s, _)| s.path == path && s.key == key && Some(&s.id) != form.target.as_ref())
+        {
+            Some(format!("{key} already exists in {path}"))
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            form.error = Some((form::NAME, error));
+            return Some(form);
+        }
+        let value = form.value();
+        if let Some(id) = form.target {
+            self.save_edit(&id, path, key, value);
+            self.put_cursor_on(&id);
+            return None;
+        }
+        let (project_id, environment) = self
+            .selected_project()
+            .map(|p| p.id.clone())
+            .zip(self.environment_slug().map(str::to_owned))?;
+        self.added += 1;
+        let secret = Secret {
+            id: format!("local-{}", self.added),
+            project_id,
+            environment,
+            path,
+            key,
+            value,
+        };
+        let id = secret.id.clone();
+        self.changes.push(Change::Add(secret));
+        self.put_cursor_on(&id);
+        None
+    }
+
+    /// Changes the pending path, name and value of the secret with `id`.
+    fn save_edit(&mut self, id: &str, path: String, key: String, value: String) {
+        let index = self.changes.iter().position(|c| c.id() == id);
+        let stored = match &self.secrets {
+            Secrets::Loaded(listing) => listing.secrets.iter().find(|s| s.id == id).cloned(),
+            Secrets::Loading | Secrets::Failed(_) => None,
+        };
+        let apply = |secret: &mut Secret| {
+            secret.path = path;
+            secret.key = key;
+            secret.value = value;
+        };
+        match (index, stored) {
+            (Some(index), _) => {
+                let unchanged = match &mut self.changes[index] {
+                    Change::Add(secret) => {
+                        apply(secret);
+                        false
+                    }
+                    Change::Edit { original, new } => {
+                        apply(new);
+                        (&original.path, &original.key, &original.value)
+                            == (&new.path, &new.key, &new.value)
+                    }
+                    Change::Delete(_) => false,
+                };
+                if unchanged {
+                    self.changes.remove(index);
+                }
+            }
+            (None, Some(original)) => {
+                let mut new = original.clone();
+                apply(&mut new);
+                if new != original {
+                    self.changes.push(Change::Edit { original, new });
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Moves the cursor to the row of the secret with `id`, when the row is shown.
+    fn put_cursor_on(&mut self, id: &str) {
+        if let Some(index) = self
+            .entries()
+            .iter()
+            .position(|e| matches!(e, Entry::Secret(s, _) if s.id == id))
+        {
+            self.secret_cursor = index;
+        }
+        self.revealed = None;
+    }
+
+    /// Starts sending the pending changes in a worker thread.
+    fn start_sync(&mut self) {
+        let Secrets::Loaded(listing) = &self.secrets else {
+            return;
+        };
+        let (sender, receiver) = mpsc::channel();
+        let client = self.client.clone();
+        let folders = listing.folders.clone();
+        let pending = self.changes.clone();
+        self.syncing = Some((0, pending.len()));
+        self.sync_receiver = Some(receiver);
+        thread::spawn(move || changes::sync(&client, &folders, pending, &sender));
+    }
+
+    /// Keeps the failed changes, reports the result and reads the environment again.
+    fn finish_sync(&mut self, results: Vec<Synced>) {
+        self.syncing = None;
+        self.sync_receiver = None;
+        let total = results.len();
+        let mut failed = Vec::new();
+        let mut errors = Vec::new();
+        let mut approvals = 0;
+        for result in results {
+            match result {
+                Synced::Applied => {}
+                Synced::Approval => approvals += 1,
+                Synced::Failed(change, error) => {
+                    let change = *change;
+                    let (path, key) = change.location();
+                    errors.push(format!("Sync failed for {path} {key}: {error}"));
+                    failed.push(change);
+                }
+            }
+        }
+        let mut message = match errors.len() {
+            0 => format!("Synced {}", plural(total, "change")),
+            1 => errors[0].clone(),
+            n => format!("{n} changes failed. {}", errors[0]),
+        };
+        if approvals > 0 {
+            message.push_str(&format!(
+                ". {} for approval in Infisical",
+                if approvals == 1 {
+                    "1 change waits".to_owned()
+                } else {
+                    format!("{approvals} changes wait")
+                }
+            ));
+        }
+        self.message = Some(message);
+        self.changes = failed;
+        if let (Some(project), Some(environment)) = (
+            self.selected_project().map(|p| p.id.clone()),
+            self.environment_slug().map(str::to_owned),
+        ) {
+            self.load(project, environment);
+        }
     }
 
     /// Copies the full text of the focused box. [`App::message`] names the box, not the text.
@@ -428,6 +767,36 @@ impl App {
 
     fn environment_count(&self) -> usize {
         self.selected_project().map_or(0, |p| p.environments.len())
+    }
+}
+
+/// Returns `count` with `noun`, in the plural when `count` isn't 1.
+pub fn plural(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// Sets the ID of each edit or delete whose secret isn't in `secrets` to the ID of the secret
+/// with the same path and name. A move creates a new secret ID at the destination.
+fn rebind(changes: &mut [Change], secrets: &[Secret]) {
+    for change in changes {
+        if let Change::Edit {
+            original: target, ..
+        }
+        | Change::Delete(target) = change
+            && !secrets.iter().any(|s| s.id == target.id)
+            && let Some(stored) = secrets
+                .iter()
+                .find(|s| s.path == target.path && s.key == target.key)
+        {
+            target.id.clone_from(&stored.id);
+            if let Change::Edit { new, .. } = change {
+                new.id.clone_from(&stored.id);
+            }
+        }
     }
 }
 

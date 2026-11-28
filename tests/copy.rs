@@ -83,13 +83,13 @@ fn h_and_l_move_the_focus_across_the_boxes_and_stop_at_the_ends() {
 fn y_copies_the_full_text_of_the_focused_box() {
     let (dir, _server, mut tui) = start(true);
     tui.send("y");
-    tui.wait_for(&["Copied the path of A_VERY_LONG"]);
+    tui.wait_for(&["Copied the path of"]);
     assert_eq!(
         clipboard(dir.path()).as_deref(),
         Some("/backend/services/payments-api")
     );
     tui.send("ly");
-    let screen = tui.wait_for(&["Copied the name of A_VERY_LONG"]);
+    let screen = tui.wait_for(&["Copied the name of"]);
     print_capture("name copied", &screen);
     assert_eq!(
         clipboard(dir.path()).as_deref(),
@@ -108,7 +108,7 @@ fn y_copies_the_full_text_of_the_focused_box() {
 fn y_copies_a_masked_value_and_keeps_it_masked() {
     let (dir, _server, mut tui) = start(true);
     tui.send("lly");
-    let screen = tui.wait_for(&["Copied the value of A_VERY_LONG"]);
+    let screen = tui.wait_for(&["Copied the value of"]);
     print_capture("masked value copied", &screen);
     assert_eq!(clipboard(dir.path()).as_deref(), Some(LONG_VALUE));
     assert!(screen.contains("********"), "the value stays masked");

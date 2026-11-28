@@ -1,12 +1,23 @@
-//! Reads projects, environments and secrets from the Infisical HTTP API.
+//! Reads and writes projects, folders and secrets with the Infisical HTTP API.
 //!
-//! Every request is a `GET` with the session's Bearer token. The client is blocking. Callers on
-//! the UI thread run it in a worker thread.
+//! Every request has the session's Bearer token. The client is blocking. Callers on the UI thread
+//! run it in a worker thread.
 
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use ureq::RequestBuilder;
+use ureq::typestate::WithBody;
+
+/// The result of a write request that the server accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Applied,
+    /// A secret approval policy applies. The change is applied when it's approved in Infisical.
+    Approval,
+}
 
 /// An Infisical project with its environments.
 #[derive(Clone, Debug, Deserialize)]
@@ -145,6 +156,163 @@ impl Client {
             .into_iter()
             .map(|f| f.relative_path)
             .collect())
+    }
+
+    /// Creates the shared secret `key` in `path`.
+    ///
+    /// # Errors
+    /// Returns the HTTP status and the server message when the request fails.
+    pub fn create_secret(
+        &self,
+        project_id: &str,
+        environment: &str,
+        path: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<Outcome, String> {
+        let body = json!({
+            "projectId": project_id,
+            "environment": environment,
+            "secretPath": path,
+            "secretValue": value,
+            "type": "shared",
+        });
+        self.write(self.agent.post(self.secret_url(key)), &body)
+    }
+
+    /// Updates the shared secret `key` in `path`. A `new_key` renames the secret and keeps its
+    /// version history.
+    ///
+    /// # Errors
+    /// Returns the HTTP status and the server message when the request fails.
+    pub fn update_secret(
+        &self,
+        project_id: &str,
+        environment: &str,
+        path: &str,
+        key: &str,
+        new_key: Option<&str>,
+        value: Option<&str>,
+    ) -> Result<Outcome, String> {
+        let mut body = json!({
+            "projectId": project_id,
+            "environment": environment,
+            "secretPath": path,
+            "type": "shared",
+        });
+        if let Some(new_key) = new_key {
+            body["newSecretName"] = new_key.into();
+        }
+        if let Some(value) = value {
+            body["secretValue"] = value.into();
+        }
+        self.write(self.agent.patch(self.secret_url(key)), &body)
+    }
+
+    /// Moves the secret with ID `id` from `from` to `to` in the same environment.
+    ///
+    /// The server creates a new secret at `to`. The new secret starts its own version history.
+    ///
+    /// # Errors
+    /// Returns the HTTP status and the server message when the request fails.
+    pub fn move_secret(
+        &self,
+        project_id: &str,
+        environment: &str,
+        id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Outcome, String> {
+        let body = json!({
+            "projectId": project_id,
+            "sourceEnvironment": environment,
+            "sourceSecretPath": from,
+            "destinationEnvironment": environment,
+            "destinationSecretPath": to,
+            "secretIds": [id],
+            "shouldOverwrite": false,
+        });
+        let url = format!("{}/v4/secrets/move", self.api_url);
+        self.write(self.agent.post(url), &body)
+    }
+
+    /// Deletes the shared secret `key` in `path`.
+    ///
+    /// # Errors
+    /// Returns the HTTP status and the server message when the request fails.
+    pub fn delete_secret(
+        &self,
+        project_id: &str,
+        environment: &str,
+        path: &str,
+        key: &str,
+    ) -> Result<Outcome, String> {
+        let body = json!({
+            "projectId": project_id,
+            "environment": environment,
+            "secretPath": path,
+            "type": "shared",
+        });
+        let request = self.agent.delete(self.secret_url(key)).force_send_body();
+        self.write(request, &body)
+    }
+
+    /// Creates the folder `name` in the folder `parent`.
+    ///
+    /// # Errors
+    /// Returns the HTTP status and the server message when the request fails.
+    pub fn create_folder(
+        &self,
+        project_id: &str,
+        environment: &str,
+        parent: &str,
+        name: &str,
+    ) -> Result<Outcome, String> {
+        let body = json!({
+            "projectId": project_id,
+            "environment": environment,
+            "name": name,
+            "path": parent,
+        });
+        let url = format!("{}/v2/folders", self.api_url);
+        self.write(self.agent.post(url), &body)
+    }
+
+    fn secret_url(&self, key: &str) -> String {
+        // Every byte outside the unreserved characters of RFC 3986 is percent-encoded.
+        let encoded: String = key
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    char::from(b).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        format!("{}/v4/secrets/{encoded}", self.api_url)
+    }
+
+    fn write(&self, request: RequestBuilder<WithBody>, body: &Value) -> Result<Outcome, String> {
+        let mut response = request
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", &self.authorization)
+            .send_json(body)
+            .map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        let reply: Value = response.body_mut().read_json().unwrap_or(Value::Null);
+        if status >= 400 {
+            return Err(match reply["message"].as_str() {
+                Some(message) if !message.is_empty() => format!("HTTP {status}: {message}"),
+                _ => format!("HTTP {status}"),
+            });
+        }
+        Ok(if reply.get("approval").is_some() {
+            Outcome::Approval
+        } else {
+            Outcome::Applied
+        })
     }
 
     fn get<T: DeserializeOwned>(

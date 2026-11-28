@@ -14,7 +14,9 @@ use ratatui::widgets::{
     Block, BorderType, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
 };
 
-use crate::app::{App, Column, Entry, Pane, Secrets};
+use crate::app::{App, Column, Dialog, Entry, Pane, Secrets, plural};
+use crate::changes::Change;
+use crate::form::{self, Form};
 
 /// The text shown in place of every secret value.
 pub const MASK: &str = "********";
@@ -88,13 +90,17 @@ struct Panes {
     filter: Rect,
 }
 
-fn panes(area: Rect) -> Panes {
+/// The most lines of the Status pane. A longer status is cut off.
+const STATUS_LINES: u16 = 3;
+
+/// Returns the panes of `area`, with `status_lines` lines of text in the Status pane.
+fn panes(area: Rect, status_lines: u16) -> Panes {
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(25), Constraint::Fill(1)]).areas(area);
     let [environments, projects] =
         Layout::vertical([Constraint::Percentage(50), Constraint::Fill(1)]).areas(left);
     let [secrets, bottom] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(3)]).areas(right);
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(status_lines + 2)]).areas(right);
     let [status, filter] =
         Layout::horizontal([Constraint::Fill(2), Constraint::Fill(1)]).areas(bottom);
     Panes {
@@ -120,7 +126,7 @@ fn secret_boxes(row: Rect) -> [Rect; 3] {
 ///
 /// Each list row and each secret box must have [`MIN_TEXT`] columns for its text.
 fn fits(area: Rect) -> bool {
-    let panes = panes(area);
+    let panes = panes(area, 1);
     let prefix = u16::try_from(SELECTED.len()).expect("the prefix is two characters");
     let lists = [panes.environments, panes.projects]
         .into_iter()
@@ -147,13 +153,20 @@ pub fn draw(frame: &mut Frame, app: &App) {
         frame.render_widget(Paragraph::new(RESIZE).wrap(Wrap { trim: true }), area);
         return;
     }
+    let status_text = status_text(app);
+    let status_width = usize::from(panes(area, 1).status.width.saturating_sub(2)).max(1);
+    let status_lines = status_text
+        .chars()
+        .count()
+        .div_ceil(status_width)
+        .clamp(1, usize::from(STATUS_LINES));
     let Panes {
         environments,
         projects,
         secrets,
         status,
         filter,
-    } = panes(area);
+    } = panes(area, u16::try_from(status_lines).unwrap_or(1));
 
     let environment_names = app
         .selected_project()
@@ -180,7 +193,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     );
     draw_secrets(frame, secrets, app);
     frame.render_widget(
-        Paragraph::new(status_text(app)).block(Block::bordered().title("Status")),
+        Paragraph::new(status_text)
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered().title("Status")),
         status,
     );
     let filter_text = match &app.filter_input {
@@ -193,9 +208,124 @@ pub fn draw(frame: &mut Frame, app: &App) {
             .block(block("Filter (/)".to_owned(), app.filter_input.is_some())),
         filter,
     );
+    match &app.dialog {
+        Some(Dialog::Form(form)) => draw_form(frame, area, form),
+        Some(Dialog::Confirm) => draw_confirm(frame, area, app),
+        None => {}
+    }
     if app.help {
         draw_help(frame, area);
     }
+}
+
+/// The style of the hint line at the bottom of a pop-over.
+fn hint_style() -> Style {
+    Style::new().add_modifier(Modifier::DIM)
+}
+
+fn draw_form(frame: &mut Frame, area: Rect, form: &Form) {
+    let width = (area.width * 3 / 4).clamp(40.min(area.width), area.width);
+    let popup = area.centered(Constraint::Length(width), Constraint::Length(15));
+    frame.render_widget(Clear, popup);
+    let title = if form.target.is_some() {
+        "Edit secret"
+    } else {
+        "Add secret"
+    };
+    let block = block(title.to_owned(), true).padding(Padding::horizontal(1));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let rows = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+    for (index, label) in form::LABELS.iter().enumerate() {
+        let focused = index == form.field;
+        let field = Block::bordered()
+            .title(*label)
+            .border_type(if focused {
+                BorderType::Thick
+            } else {
+                BorderType::Plain
+            })
+            .border_style(if focused {
+                Style::new().fg(ACCENT)
+            } else {
+                Style::new()
+            });
+        let text_area = field.inner(rows[index * 2]);
+        let mut text = form.fields[index].clone();
+        let mut scroll = 0;
+        if focused {
+            // The block cursor shows where typed text is inserted.
+            let at = text
+                .char_indices()
+                .nth(form.caret)
+                .map_or(text.len(), |(i, _)| i);
+            text.insert(at, '█');
+            scroll = u16::try_from(
+                form.caret
+                    .saturating_sub(usize::from(text_area.width.saturating_sub(1))),
+            )
+            .unwrap_or(u16::MAX);
+        }
+        frame.render_widget(
+            Paragraph::new(text).scroll((0, scroll)).block(field),
+            rows[index * 2],
+        );
+        if let Some((_, error)) = form.error.as_ref().filter(|(field, _)| *field == index) {
+            frame.render_widget(
+                Paragraph::new(error.as_str()).style(Style::new().fg(Color::Red)),
+                rows[index * 2 + 1],
+            );
+        }
+    }
+    frame.render_widget(
+        Paragraph::new("Enter save  Esc cancel  Tab next  Shift-Tab previous")
+            .style(hint_style()),
+        rows[6],
+    );
+}
+
+fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
+    let room = usize::from(area.height.saturating_sub(6)).max(1);
+    let mut lines: Vec<String> = app.changes.iter().map(Change::describe).collect();
+    if lines.len() > room {
+        let more = lines.len() - room + 1;
+        lines.truncate(room - 1);
+        lines.push(format!("… and {more} more"));
+    }
+    let hint = "Enter sync   Esc cancel";
+    let width = lines
+        .iter()
+        .map(|l| l.chars().count())
+        .chain([hint.len()])
+        .max()
+        .unwrap_or(0)
+        + 4;
+    let popup = area.centered(
+        Constraint::Length(u16::try_from(width).unwrap_or(u16::MAX).min(area.width)),
+        Constraint::Length(u16::try_from(lines.len() + 4).unwrap_or(u16::MAX)),
+    );
+    frame.render_widget(Clear, popup);
+    let title = format!("Sync {}", plural(app.changes.len(), "change"));
+    let block = block(title, true).padding(Padding::horizontal(1));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let [body, _, footer] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    frame.render_widget(Paragraph::new(lines.join("\n")), body);
+    frame.render_widget(Paragraph::new(hint).style(hint_style()), footer);
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
@@ -276,10 +406,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
     for (lines, area) in columns.into_iter().zip(areas.iter()) {
         frame.render_widget(Paragraph::new(lines), *area);
     }
-    frame.render_widget(
-        Paragraph::new(HELP_CLOSE).style(Style::new().add_modifier(Modifier::DIM)),
-        hint,
-    );
+    frame.render_widget(Paragraph::new(HELP_CLOSE).style(hint_style()), hint);
 }
 
 fn block(title: String, focused: bool) -> Block<'static> {
@@ -341,7 +468,7 @@ fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
     let cursor = app.secret_cursor.min(entries.len() - 1);
     let height = |entry: &Entry| match entry {
         Entry::Path(_) => PATH_ROW_HEIGHT,
-        Entry::Secret(_) => SECRET_ROW_HEIGHT,
+        Entry::Secret(..) => SECRET_ROW_HEIGHT,
     };
 
     // The first visible row moves only as far as needed to keep the cursor row visible.
@@ -375,11 +502,17 @@ fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
                 };
                 frame.render_widget(Paragraph::new(format!("▾ {path}")).style(style), area);
             }
-            Entry::Secret(secret) => {
-                let border = if under_cursor {
-                    Style::new().fg(ACCENT)
-                } else {
-                    Style::new().fg(Color::DarkGray)
+            Entry::Secret(secret, change) => {
+                let border = match change {
+                    _ if under_cursor => Style::new().fg(ACCENT),
+                    Some(Change::Add(_)) => Style::new().fg(Color::Green),
+                    Some(Change::Edit { .. }) => Style::new().fg(Color::Yellow),
+                    Some(Change::Delete(_)) => Style::new().fg(Color::Red),
+                    None => Style::new().fg(Color::DarkGray),
+                };
+                let path_text = match change {
+                    Some(change) => format!("{} {}", change.marker(), secret.path),
+                    None => secret.path.clone(),
                 };
                 let [path, name, value] = secret_boxes(area);
                 let shown = if app.revealed.as_ref() == Some(&secret.id) {
@@ -388,7 +521,7 @@ fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
                     MASK
                 };
                 for (text, cell, column) in [
-                    (secret.path.as_str(), path, Column::Path),
+                    (path_text.as_str(), path, Column::Path),
                     (secret.key.as_str(), name, Column::Name),
                     (shown, value, Column::Value),
                 ] {
@@ -411,6 +544,9 @@ fn draw_secrets(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn status_text(app: &App) -> String {
+    if let Some((index, total)) = app.syncing {
+        return format!("Syncing {} of {total}", index.max(1));
+    }
     if let Some(notice) = &app.notice {
         return notice.clone();
     }
@@ -425,6 +561,10 @@ fn status_text(app: &App) -> String {
     }
     match &app.secrets {
         Secrets::Loading => "Loading secrets".to_owned(),
+        Secrets::Loaded(_) if !app.changes.is_empty() => format!(
+            "{}, press s to sync",
+            plural(app.changes.len(), "pending change")
+        ),
         Secrets::Loaded(_) if app.entries().is_empty() => format!("Nothing under {}", app.filter),
         Secrets::Loaded(_) => "Ready".to_owned(),
         Secrets::Failed(e) => format!("Secrets not loaded: {e}"),

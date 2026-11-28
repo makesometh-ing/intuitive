@@ -15,7 +15,7 @@ use std::net::{TcpListener, TcpStream};
 use std::num::NonZeroU16;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -175,6 +175,15 @@ pub struct Request {
     pub path: String,
     pub query: HashMap<String, String>,
     pub authorization: Option<String>,
+    /// The JSON body of the request, or `Null` when it doesn't have one.
+    pub body: serde_json::Value,
+}
+
+impl Request {
+    /// Returns the method and the path, for example `POST /api/v4/secrets/API_KEY`.
+    pub fn target(&self) -> String {
+        format!("{} {}", self.method, self.path)
+    }
 }
 
 /// A test HTTP server that returns a fixed JSON body for each route.
@@ -186,9 +195,11 @@ pub struct Server {
 impl Server {
     /// Starts a server that returns `routes[path]` for a request with the Bearer token [`TOKEN`].
     ///
-    /// A route is matched by path and by every query parameter in its key, for example
-    /// `/api/v4/secrets?environment=dev`. Other requests return 404, and requests with another
-    /// token return 401.
+    /// A route is matched by method, path and every query parameter in its key, for example
+    /// `/api/v4/secrets?environment=dev` or `POST /api/v4/secrets/API_KEY`. A key without a
+    /// method matches `GET`. When several routes match, each is returned once in order, and the
+    /// last one is returned again after that. Other `GET` requests return 404. Other `POST`,
+    /// `PATCH` and `DELETE` requests return 200 with `{}`. Requests with another token return 401.
     /// `/api/v2/folders` returns an empty folder list when `routes` doesn't define it.
     pub fn start(mut routes: Vec<(&str, String)>) -> Self {
         if !routes
@@ -205,9 +216,15 @@ impl Server {
                 .expect("the test server has an address")
         );
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let routes: Vec<(Request, String)> = routes
+        let routes: Vec<(Request, String, AtomicBool)> = routes
             .into_iter()
-            .map(|(key, body)| (parse_target("GET", key), body))
+            .map(|(key, body)| {
+                let (method, target) = match key.split_once(' ') {
+                    Some((method, target)) => (method, target),
+                    None => ("GET", key),
+                };
+                (parse_target(method, target), body, AtomicBool::new(false))
+            })
             .collect();
         let log = Arc::clone(&requests);
         thread::spawn(move || {
@@ -241,10 +258,15 @@ fn parse_target(method: &str, target: &str) -> Request {
         path: path.to_owned(),
         query,
         authorization: None,
+        body: serde_json::Value::Null,
     }
 }
 
-fn respond(mut stream: TcpStream, routes: &[(Request, String)], log: &Mutex<Vec<Request>>) {
+fn respond(
+    mut stream: TcpStream,
+    routes: &[(Request, String, AtomicBool)],
+    log: &Mutex<Vec<Request>>,
+) {
     let mut reader = BufReader::new(stream.try_clone().expect("the stream can be cloned"));
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
@@ -252,30 +274,48 @@ fn respond(mut stream: TcpStream, routes: &[(Request, String)], log: &Mutex<Vec<
     }
     let mut parts = line.split_whitespace();
     let mut request = parse_target(parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let mut length = 0;
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
             break;
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("authorization")
-        {
-            request.authorization = Some(value.trim().to_owned());
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("authorization") {
+                request.authorization = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    if length > 0 {
+        let mut body = vec![0; length];
+        if reader.read_exact(&mut body).is_ok() {
+            request.body = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
         }
     }
     log.lock()
         .expect("the request log isn't poisoned")
         .push(request.clone());
-    let body = routes
+    let matching: Vec<&(Request, String, AtomicBool)> = routes
         .iter()
-        .find(|(route, _)| {
-            route.path == request.path
+        .filter(|(route, _, _)| {
+            route.method == request.method
+                && route.path == request.path
                 && route
                     .query
                     .iter()
                     .all(|(k, v)| request.query.get(k) == Some(v))
         })
-        .map(|(_, body)| body);
+        .collect();
+    let unused = matching
+        .iter()
+        .find(|(_, _, used)| !used.swap(true, Ordering::SeqCst));
+    let write_default = "{}".to_owned();
+    let body = unused
+        .or(matching.last())
+        .map(|(_, body, _)| body)
+        .or((request.method != "GET").then_some(&write_default));
     // A body that starts with `DELAY <milliseconds>` and a newline is returned after that delay.
     let body = body.map(|body| {
         match body
