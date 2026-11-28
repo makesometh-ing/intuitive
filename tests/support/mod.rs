@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+pub mod writing;
+
 pub const TOKEN: &str = "test-token-3f9a";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
