@@ -78,6 +78,9 @@ fn run(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<Option<String
         if let Err(message) = app.receive() {
             return Ok(Some(message));
         }
+        if app.quit {
+            return Ok(None);
+        }
         terminal.draw(|frame| ui::draw(frame, &app))?;
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?

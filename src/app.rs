@@ -60,6 +60,16 @@ pub enum Dialog {
     Form(Form),
     /// The list of pending changes, before the sync.
     Confirm,
+    /// The question to sync or discard the pending changes before `Action`.
+    Unsynced(Action),
+}
+
+/// An action that discards the pending changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    SelectProject(usize),
+    SelectEnvironment(usize),
+    Quit,
 }
 
 struct Loaded {
@@ -106,6 +116,10 @@ pub struct App {
     /// The change that is being sent, counted from 1, and the number of changes in the sync.
     pub syncing: Option<(usize, usize)>,
     sync_receiver: Option<Receiver<Progress>>,
+    /// The action that continues after a sync without a failed change.
+    after_sync: Option<Action>,
+    /// Whether the TUI quits.
+    pub quit: bool,
     /// The number of secrets added on this laptop, used for their `local-` IDs.
     added: usize,
     /// The project list result, until it arrives. The initial selection is applied when it arrives.
@@ -140,6 +154,8 @@ impl App {
             dialog: None,
             syncing: None,
             sync_receiver: None,
+            after_sync: None,
+            quit: false,
             added: 0,
             pending_projects: Some((projects, initial)),
             sender,
@@ -392,7 +408,11 @@ impl App {
         }
         if self.help {
             match key {
-                KeyCode::Char('q') if self.syncing.is_none() => return true,
+                KeyCode::Char('q') if self.syncing.is_none() => {
+                    self.help = false;
+                    self.request(Action::Quit);
+                    return self.quit;
+                }
                 KeyCode::Char('?') | KeyCode::Esc => self.help = false,
                 _ => {}
             }
@@ -404,7 +424,7 @@ impl App {
         }
         if let Some(dialog) = self.dialog.take() {
             self.dialog_key(dialog, event);
-            return false;
+            return self.quit;
         }
         self.message = None;
         match key {
@@ -413,7 +433,7 @@ impl App {
             KeyCode::Char('d') if self.focus == Pane::Secrets => self.delete(),
             KeyCode::Char('u') if self.focus == Pane::Secrets => self.undo(),
             KeyCode::Char('s') if !self.changes.is_empty() => self.dialog = Some(Dialog::Confirm),
-            KeyCode::Char('q') => return true,
+            KeyCode::Char('q') => self.request(Action::Quit),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('h') if self.focus == Pane::Secrets => {
                 self.column = match self.column {
@@ -440,10 +460,10 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-1),
             KeyCode::Enter => match self.focus {
                 Pane::Environments if self.environment_count() > 0 => {
-                    self.select_environment(self.environment_cursor)
+                    self.request(Action::SelectEnvironment(self.environment_cursor));
                 }
                 Pane::Projects if !self.projects.is_empty() => {
-                    self.select_project(self.project_cursor)
+                    self.request(Action::SelectProject(self.project_cursor));
                 }
                 Pane::Secrets => {
                     if let Some(Entry::Path(path)) = self.entries().get(self.secret_cursor) {
@@ -455,7 +475,7 @@ impl App {
             },
             _ => {}
         }
-        false
+        self.quit
     }
 
     fn dialog_key(&mut self, dialog: Dialog, event: KeyEvent) {
@@ -485,10 +505,45 @@ impl App {
                 self.dialog = Some(Dialog::Form(form));
             }
             Dialog::Confirm => match event.code {
-                KeyCode::Enter => self.start_sync(),
+                KeyCode::Enter => self.start_sync(None),
                 KeyCode::Esc | KeyCode::Char('q') => {}
                 _ => self.dialog = Some(Dialog::Confirm),
             },
+            Dialog::Unsynced(action) => match event.code {
+                KeyCode::Char('s') => self.start_sync(Some(action)),
+                KeyCode::Char('d') => {
+                    self.changes.clear();
+                    self.perform(action);
+                }
+                KeyCode::Esc => {}
+                _ => self.dialog = Some(Dialog::Unsynced(action)),
+            },
+        }
+    }
+
+    /// Asks to sync or discard the pending changes before `action`, or applies `action` when
+    /// there aren't any pending changes. With pending changes, a selection of the current
+    /// project or environment does nothing.
+    fn request(&mut self, action: Action) {
+        if self.changes.is_empty() {
+            self.perform(action);
+            return;
+        }
+        let current = match action {
+            Action::SelectProject(index) => self.project == Some(index),
+            Action::SelectEnvironment(index) => self.environment == Some(index),
+            Action::Quit => false,
+        };
+        if !current {
+            self.dialog = Some(Dialog::Unsynced(action));
+        }
+    }
+
+    fn perform(&mut self, action: Action) {
+        match action {
+            Action::SelectProject(index) => self.select_project(index),
+            Action::SelectEnvironment(index) => self.select_environment(index),
+            Action::Quit => self.quit = true,
         }
     }
 
@@ -661,8 +716,9 @@ impl App {
         self.revealed = None;
     }
 
-    /// Starts sending the pending changes in a worker thread.
-    fn start_sync(&mut self) {
+    /// Starts sending the pending changes in a worker thread. `after` continues when every
+    /// change succeeds.
+    fn start_sync(&mut self, after: Option<Action>) {
         let Secrets::Loaded(listing) = &self.secrets else {
             return;
         };
@@ -671,6 +727,7 @@ impl App {
         let folders = listing.folders.clone();
         let pending = self.changes.clone();
         self.syncing = Some((0, pending.len()));
+        self.after_sync = after;
         self.sync_receiver = Some(receiver);
         thread::spawn(move || changes::sync(&client, &folders, pending, &sender));
     }
@@ -711,12 +768,16 @@ impl App {
             ));
         }
         self.message = Some(message);
+        let after = self.after_sync.take().filter(|_| failed.is_empty());
         self.changes = failed;
         if let (Some(project), Some(environment)) = (
             self.selected_project().map(|p| p.id.clone()),
             self.environment_slug().map(str::to_owned),
         ) {
             self.load(project, environment);
+        }
+        if let Some(action) = after {
+            self.perform(action);
         }
     }
 

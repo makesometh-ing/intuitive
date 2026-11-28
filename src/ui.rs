@@ -211,6 +211,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     match &app.dialog {
         Some(Dialog::Form(form)) => draw_form(frame, area, form),
         Some(Dialog::Confirm) => draw_confirm(frame, area, app),
+        Some(Dialog::Unsynced(_)) => draw_unsynced(frame, area, app),
         None => {}
     }
     if app.help {
@@ -290,6 +291,33 @@ fn draw_form(frame: &mut Frame, area: Rect, form: &Form) {
         Paragraph::new("Enter save  Esc cancel  Tab next  Shift-Tab previous").style(hint_style()),
         rows[6],
     );
+}
+
+fn draw_unsynced(frame: &mut Frame, area: Rect, app: &App) {
+    let count = app.changes.len();
+    let text = format!(
+        "{} {} synced",
+        plural(count, "change"),
+        if count == 1 { "isn't" } else { "aren't" }
+    );
+    let hint = "s sync   d discard   Esc cancel";
+    let width = text.len().max(hint.len()) + 4;
+    let popup = area.centered(
+        Constraint::Length(u16::try_from(width).unwrap_or(u16::MAX).min(area.width)),
+        Constraint::Length(5),
+    );
+    frame.render_widget(Clear, popup);
+    let block = block("Unsynced changes".to_owned(), true).padding(Padding::horizontal(1));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let [body, _, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    frame.render_widget(Paragraph::new(text), body);
+    frame.render_widget(Paragraph::new(hint).style(hint_style()), footer);
 }
 
 fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
