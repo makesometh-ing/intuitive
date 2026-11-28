@@ -1,68 +1,153 @@
-# Intuitive: read-only Infisical TUI
+# Intuitive v1: add, edit, move and delete Infisical secrets
 
 ## Problem Statement
 
-Infisical does not include a full-screen secret browser. Browsing projects, environments and folders requires separate CLI commands or a browser. The prototype will prove that an existing Infisical login can be used to browse live data in a Doppler-style terminal interface.
+Intuitive 0.1.0 is read-only. To add, change, move or delete a secret, an Infisical user leaves the TUI and uses the Infisical web app or the CLI. The CLI can't rename a secret or move it to a different path. The Doppler TUI lets a user change secrets in place, review the changes, then save them in one step. Infisical users don't have an equivalent.
 
 ## Solution
 
-Build a Rust application with [Ratatui](https://ratatui.rs/). Put Environments above Projects on the left. Put Secrets on the right, with folder paths and separate name and value columns. Put the current path filter and status below Secrets. Start with `/` selected so all readable shared secrets in the selected environment are listed.
+Add the Doppler TUI write workflow to Intuitive. In the Secrets pane:
+
+- `a` opens a pop-over to add a secret.
+- `e` opens a pop-over to edit the path, name and value of the secret under the cursor.
+- `d` marks the secret under the cursor for deletion.
+- `u` undoes the pending change of the secret under the cursor.
+- `s` shows the pending changes and syncs them to Infisical after confirmation.
+
+The pop-over has three fields: path, name and value. Enter saves the pop-over as a pending change on your laptop. Infisical isn't changed until the sync. Pending changes are marked in the Secrets pane. Intuitive asks to sync or discard pending changes before it changes the environment or quits.
+
+The read-only behaviour in `specs/prototype/SPEC.md` stays the same, except where this spec changes it.
 
 ## User Stories
 
-1. As an Infisical user, I want the TUI to use my existing CLI login, so that I can start without signing in again.
-2. As an Infisical user, I want startup to report the installed CLI version, so that I can identify the version when a command fails.
-3. As an Infisical user, I want a startup error when the CLI is missing or lacks a required command, so that I can fix the problem before opening the TUI.
-4. As an Infisical user, I want a startup error when my session is missing or expired, so that I can sign in separately.
-5. As an Infisical user, I want server errors reported separately from login errors, so that I can fix the correct problem.
-6. As an Infisical user, I want to browse my projects and their environments, so that I can select the data to display.
-7. As a developer, I want the linked project and environment selected from a config file in my current directory or a parent directory, so that I can launch the TUI from a subdirectory.
-8. As a developer, I want the Git branch override applied to the initial environment, so that I start in the environment for my branch.
-9. As an Infisical user, I want to see all readable shared secrets under `/`, so that I can browse an environment without opening every folder.
-10. As an Infisical user, I want to see every accessible folder path, including empty folders, so that I can filter the list to a folder.
-11. As an Infisical user, I want to see each secret's path, so that I can distinguish keys with the same name in different folders.
-12. As an Infisical user, I want secret values masked by default, so that I can browse without exposing them.
-13. As an Infisical user, I want to reveal the selected secret value, so that I can read it when needed.
-14. As an Infisical user, I want keyboard navigation and a help screen, so that I can browse without a mouse.
-15. As an Infisical user, I want a resize message on small terminals, so that I can make room for the three panes.
-16. As a developer, I want automated terminal tests and a live terminal capture, so that I can verify the same workflow against test data and a real instance.
+1. As an Infisical user, I want the TUI to open before the project list loads, so that I can see that startup is waiting for the server.
+2. As an Infisical user, I want to press `a` to add a secret, so that I don't have to leave the TUI.
+3. As an Infisical user, I want the add pop-over to start with the path of the row under the cursor, so that I add the secret to the folder I'm looking at.
+4. As an Infisical user, I want to enter the path, name and value in one pop-over, so that I create a secret in one step.
+5. As an Infisical user, I want to press Ctrl-J and Ctrl-K to move between the fields of the pop-over, so that `j` and `k` can be typed in a field.
+6. As an Infisical user, I want Enter to save the pop-over as a pending change, so that I can review my changes before Infisical is changed.
+7. As an Infisical user, I want Esc to close the pop-over without a change, so that I can stop an edit.
+8. As an Infisical user, I want to press `e` to edit the path, name and value of a secret, so that I can change all three in one step.
+9. As an Infisical user, I want the pop-over to show the current value in plain text, so that I can edit it.
+10. As an Infisical user, I want a rename to keep the secret's version history, so that I don't lose its earlier values.
+11. As an Infisical user, I want to move a secret to a different path, so that I can reorganize my folders.
+12. As an Infisical user, I want missing folders to be created when I add or move a secret to a new path, so that I don't have to create folders in the web app first.
+13. As an Infisical user, I want to press `d` to mark a secret for deletion, so that I can delete it at the next sync.
+14. As an Infisical user, I want a secret marked for deletion to stay in the list until the sync, so that I can see what will be deleted.
+15. As an Infisical user, I want each pending change marked in the Secrets pane, so that I can see which secrets will change.
+16. As an Infisical user, I want the Status pane to show the number of pending changes, so that I know that a sync is necessary.
+17. As an Infisical user, I want to press `u` to undo the pending change of a secret, so that I can correct a mistake before the sync.
+18. As an Infisical user, I want two edits of the same secret to become one pending change, so that the sync sends only the final state.
+19. As an Infisical user, I want a deleted pending secret to disappear without a request, so that a secret that I added by mistake isn't created.
+20. As an Infisical user, I want to press `s` to see every pending change before it's sent, so that I can check it.
+21. As an Infisical user, I want the sync confirmation not to show values, so that values aren't exposed on the screen.
+22. As an Infisical user, I want each change sent in the order I made it, so that a sync gives the result I expect.
+23. As an Infisical user, I want a failed change to stay pending with its error, so that I can fix it and sync again.
+24. As an Infisical user, I want the list read again from Infisical after a sync, so that I see the stored result.
+25. As an Infisical user, I want to be told when a change waits for approval in Infisical, so that I know it isn't applied yet.
+26. As an Infisical user, I want a prompt to sync, discard or cancel before I change the project or environment with pending changes, so that I don't lose my changes.
+27. As an Infisical user, I want the same prompt before I quit with pending changes, so that I don't lose my changes.
+28. As an Infisical user, I want an empty name, a name with whitespace or a duplicate name in the same path to be rejected in the pop-over, so that I don't sync a change that will fail.
+29. As an Infisical user, I want to enter and paste multi-line values, for example PEM keys, so that I can store them without other tools.
+30. As an Infisical user, I want secret references such as `${OTHER_KEY}` to be saved unchanged, so that a sync doesn't replace them with their values.
+31. As an Infisical user, I want the help pop-over to list the write keys and the pop-over keys, so that I can find them.
+32. As an Infisical user, I want the README to say that a move starts a new version history, so that I know the effect before I move a secret.
+33. As a developer, I want automated terminal tests that check every write request sent to the test server, so that I can verify the sync without an Infisical account.
+34. As a developer, I want a screenshot of each new pop-over with test data, so that I can check the layout.
 
 ## Implementation Decisions
 
-- Before opening the full-screen TUI, log the detected CLI version and the required commands. Reject a missing CLI or an incompatible command. Use command behavior to determine compatibility. Do not reject an otherwise compatible CLI based on its version number.
-- Use `infisical login status --json` to check the active user session and get the server URL. Call `infisical user get token --plain` only after a valid session is verified. Keep the token in memory. Do not access the CLI's credential store or initiate login. If the session cannot be used without an authentication prompt, exit with instructions to sign in separately.
+### Startup
+
 - Open the full-screen TUI after the CLI session is verified. Load the project list from the API in a worker thread. The Status pane shows `Loading projects` until the list arrives. When the project list request fails, restore the terminal and exit with the server diagnostic.
-- Use the Infisical API to list projects and their environments. Fetch folders and secrets for the selected environment as needed. List folders separately to include empty folders. Do not expand secret references or include imports or personal overrides in the secret list.
-- Search the current directory first. Continue through parent directories to the filesystem root. In each directory prefer `.infisical.yaml` over `.infisical.json`. Use the first config file found. For the initial project, prefer `INFISICAL_PROJECT_ID` over the configured project. For the initial environment, prefer `INFISICAL_ENVIRONMENT`, then the Git branch override, then the configured environment. Match the part of the branch name after the last slash. Without a configured selection, start in the first project and prefer its `dev` environment if present. Otherwise use its first environment. Report inaccessible configured projects or environments without silently substituting a different one.
-- Press `1` for Environments, `2` for Projects or `3` for Secrets. Press `j` or `k` to move within the active pane. Press Enter to select a project, an environment or a path row. Press `?` for all prototype commands. Press `?` or Esc to close the help pop-over. Press `q` to quit.
-- In the Secrets pane, show a path row for each folder, including empty folders. Show the secrets of a folder below its path row. Press Enter on a path row to set the path filter to that path. Press `/` to type a path in the Filter pane. Press Enter to apply the typed path or Esc to cancel it.
-- Start the path filter at `/` on launch and on environment changes. `/` shows secrets from all accessible paths. A narrower path includes that folder and its descendants. The list will show the current environment only. Clear the previous environment's rows when the selection changes.
-- In the Secrets pane, a secret row has three boxes: path, name and value. Press `h` or `l` to move the focus to the box on the left or right in the row under the cursor. The focused box has a distinct border. Press `y` to copy the full text of the focused box to the clipboard, not the text that fits in the box. Copying a masked value copies the value. The value stays masked on the screen. Clipboard contents are never written to the screen, stdout, stderr or diagnostics. The clipboard is written by the platform clipboard command: `pbcopy` on macOS, `wl-copy` or `xclip -selection clipboard` on Linux. Tests put a test clipboard command first in `PATH`.
-- The help pop-over groups every shortcut under General, Environments & Projects, Secrets and Filter. Each group has a distinct heading. Key labels are aligned. Groups are separated by a blank line. One line says how to close the pop-over. Shortcuts for editing or saving aren't listed in the read-only version.
-- Render masked values by default. Press `v` to reveal or mask the selected value. Mask it again when the selection changes. Do not display tokens or secret values in diagnostics.
-- Reserve at least ten terminal columns for each project name, environment name, secret path, secret name and secret value. Reserve one row in each list and one secret row in the Secrets pane. Check the minimum size against the same layout that draws the panes. Show `resize the terminal to see all the panes` when the terminal cannot fit the layout. Restore the panes when it fits again.
-- Keep CLI session handling separate from Infisical API requests. Keep the project ID, environment slug, folder path and secret ID for each result. Later write operations will use these values to identify the intended secret independently of the current selection. Do not add a write queue or write requests in this slice.
+
+### Pending changes
+
+- Pending changes are kept in memory for the selected environment only. They are lost when the binary exits. Intuitive doesn't write them to a file.
+- There is at most one pending change for each secret. Each pending change is one of these kinds:
+  - **add**: path, name and value of a new secret.
+  - **edit**: the secret ID and its original path and name, with the new path, name and value.
+  - **delete**: the secret ID and its path and name.
+- A new change to a secret is merged with its pending change:
+  - An edit of a pending add changes the add.
+  - An edit of a pending edit changes the edit. When the new path, name and value are equal to the original, the pending change is removed.
+  - A delete of a pending add removes the add.
+  - A delete of a pending edit becomes a delete of the original secret.
+  - A secret with a pending delete can't be edited. Press `u` first.
+- The Secrets pane shows each secret with its pending path, name and value. A marker in the path box shows the kind of change: `+` for add, `~` for edit and `-` for delete. The border of a changed row has a color for each kind. A deleted secret stays in the list until the sync.
+- When there are pending changes, the Status pane shows their count, for example `3 pending changes, press s to sync`.
+- `u` removes the pending change of the secret under the cursor.
+
+### Pop-over for add and edit
+
+- `a` and `e` work in the Secrets pane. `a` works on a path row or a secret row. `e` works only on a secret row. `e` on a path row does nothing.
+- The pop-over has three fields: Path, Name and Value. The focused field has a distinct border. The cursor starts in the Name field.
+- For `a`, Path starts with the path of the row under the cursor, or with the current path filter when the list is empty. Name and Value start empty.
+- For `e`, the fields start with the pending path, name and value of the secret. The value is shown in plain text in the pop-over. It's masked again in the Secrets pane after the pop-over closes.
+- Ctrl-J moves to the next field. Ctrl-K moves to the previous field. Left and Right move the cursor in a field. Backspace deletes the character before the cursor. Every other printable key is typed into the field, including `j`, `k`, `q`, `?` and `/`.
+- Enter validates the fields. When they are valid, the pop-over closes and the change is pending. When a field isn't valid, the pop-over stays open and shows the error below the field.
+- Esc closes the pop-over without a change.
+- Validation:
+  - Path is normalized as the path filter is: a leading `/` is added and a trailing `/` is removed.
+  - Name must not be empty and must not contain whitespace.
+  - Name must be different from every other secret in the same pending path, including pending adds.
+  - Other name rules are checked by Infisical at sync. A rejected name stays pending with the server error.
+- Multi-line values: Enter saves the pop-over, so a newline can't be typed. In the Value field, a newline is shown as `\n` and a backslash as `\\`. When the pop-over is saved, `\n` becomes a newline and `\\` becomes a backslash. Bracketed paste is enabled. Pasted text is inserted into the focused field, and each pasted newline is shown as `\n`. Pasted text doesn't trigger Enter.
+- Values are saved without change. Secret references aren't expanded.
+
+### Sync
+
+- `s` opens a confirmation pop-over that lists each pending change in the order it was made, for example `add /backend API_KEY`, `edit /backend DATABASE_URL: name, value`, `move /backend PASSWORD to /backend/db` and `delete / OLD_KEY`. Values aren't shown. Enter starts the sync. Esc or `q` closes the pop-over without a request. `s` without pending changes does nothing.
+- Each change is sent as separate requests, in the order the changes were made. The batch endpoints aren't used. The Status pane shows the progress, for example `Syncing 2 of 5`. Keys are ignored during the sync, except `?`.
+- Requests for each kind of change. Each request contains the project ID and the environment slug of the change.
+  - **add**: create each missing folder of the path, then `POST /api/v4/secrets/{name}` with the path and the value.
+  - **edit without a path change**: `PATCH /api/v4/secrets/{original name}` with the path, `newSecretName` when the name changed, and `secretValue` when the value changed. A rename with this request keeps the secret's version history.
+  - **edit with a path change**: create each missing folder of the new path, then `POST /api/v4/secrets/move` with the secret ID, the source path, the destination path, the same environment and `shouldOverwrite` set to `false`. Then, when the name or value also changed, send the `PATCH` request with the new path. When the move succeeds and the `PATCH` request fails, the change stays pending as an edit at the new path.
+  - **delete**: `DELETE /api/v4/secrets/{name}` with the path.
+- A missing folder is a path that isn't in the folder list of the environment. Folders are created with `POST /api/v2/folders`, one segment at a time from the top. A created folder isn't deleted when a later request fails.
+- When a request fails, the change stays pending. The Status pane shows the server error with the path and the name of the secret. The sync continues with the next change.
+- When the server returns an approval request in place of a secret, the change is removed from the pending changes. The Status pane says that the change waits for approval in Infisical.
+- After the last change, the secrets and folders of the environment are read again. Failed changes are shown with the list that was read again.
+- Request bodies and diagnostics don't show values or the token in the Status pane, stdout or stderr.
+
+### Unsynced changes
+
+- With pending changes, Enter on a different project or environment, and `q`, open a pop-over: `3 changes aren't synced`. `s` syncs, then continues the action when every change succeeds. `d` discards the pending changes and continues the action. Esc cancels the action.
+
+### Help
+
+- The Secrets group of the help pop-over lists `a`, `e`, `d`, `u` and `s`. A new group, Add and edit pop-over, lists Ctrl-J, Ctrl-K, Enter and Esc.
+
+### Code structure
+
+- The API client gets one function for each request kind: create a secret, update a secret, move a secret, delete a secret and create a folder. Each function takes the project ID, the environment slug and the path of the change. The selection on the screen isn't read.
+- The pending changes are part of the app state. Sync runs in a worker thread, as the reads do. The results are returned to the UI thread.
 
 ## Testing Decisions
 
-Run integration tests against the compiled binary in a pseudo-terminal. Substitute a CLI executable in `PATH` and a local HTTP server. Use test data only. Verify output, requests and terminal state. Do not test private functions or create app interfaces only for test doubles.
-
-| Build step | Required proof |
-| --- | --- |
-| Startup | Show the test results for an absent CLI, an unsupported CLI command, signed-out and expired sessions, an API failure and a compatible CLI at a different version. Check that failures exit before full-screen mode starts. Capture startup diagnostics. Check that the diagnostics do not contain the test token. |
-| Browse | Run the binary from a nested directory. Verify config selection, Git branch overrides and legacy JSON support. Capture the project and environment lists. Check that `/` shows secrets in nested folders. Verify an empty folder, duplicate keys in different paths and the narrower path filter. Switch projects and environments. Check that stale secret rows are not shown. |
-| Terminal | Send the documented keys in a pseudo-terminal. Capture the full-screen panes and help. Show masked and revealed values using test data. Resize below the minimum width and back. Capture the resize message and restored panes. |
-| Live read-only run | Launch the same binary with a real CLI login. Browse projects, environments, paths and keys. Show a terminal capture with values masked. Keep live project names, folder paths and key names out of public artifacts. Do not write to Infisical during this run. |
-
-Provide the test command, result and relevant terminal capture for each step before it is marked complete. A build or an API response alone is not proof of a working terminal interface.
+- The tests use the current seam: the compiled binary in a pseudo-terminal, with a test `infisical` executable first in `PATH` and a local test HTTP server. They don't need an Infisical account or network access. They check the screen and the requests. They don't call private functions.
+- The test HTTP server will be extended:
+  - Routes are matched by method and path.
+  - The JSON body of each request is recorded.
+  - A route can return a sequence of responses. A reload after a sync can then return the updated list.
+- A good test sends the keys of one workflow, checks the screen, then checks the method, path and body of each write request, in order. A test also checks that the terminal output doesn't contain a value or the token.
+- Prior art: the copy tests check the test clipboard and the absence of the copied text in the output. The navigation tests use a delayed response. The startup tests check stderr.
+- Each ticket posts:
+  - the `cargo test` output.
+  - a PNG of each new pop-over or screen state with test data. Make it with the method in `AGENTS.md`: a background Rex session and `scripts/vt-to-png.py`.
+- A live run that writes to Infisical needs the user's approval in chat for that run. It uses only the project that the user gives. Its captures show values masked. Live project names, paths and key names aren't committed.
 
 ## Out of Scope
 
-- Adding, editing, moving or deleting secrets.
-- Staging local edits and syncing them to Infisical.
-- Logging in, switching organizations or managing credentials from the TUI.
-- Creating projects, environments or folders.
+- Creating, renaming, moving or deleting folders, projects or environments. Missing folders are created only for an add or a move.
+- Moving or copying a secret to a different environment.
+- Editing tags, comments, metadata, reminders and personal overrides.
+- Imported secrets.
+- Batch requests.
+- Saving pending changes to a file.
+- Checking for changes made in Infisical by another user since the list was read.
+- Logging in, switching organizations or managing credentials.
 
 ## Further Notes
 
-A future API rename can retain the original secret's version history. Moving a secret creates a new record at the destination. The new record starts its own version history. Document this behavior when move support is added.
+A move with `POST /api/v4/secrets/move` creates a new secret at the destination with a new ID. The new secret starts its own version history. The history of the original secret isn't moved. A rename without a path change keeps the history. The README will say this.

@@ -2,9 +2,9 @@
 
 ## Spec and tickets
 
-`SPEC.md` is the spec for the current work. `TICKETS.jsonl` contains the tickets. Each line is one ticket as a JSON object. Track work only in `TICKETS.jsonl`. GitHub issues and pull requests are disabled for this repo.
+`SPEC.md` is the spec for the current work. `TICKETS.jsonl` contains the tickets. Each line is one ticket as a JSON object. Track work only in `TICKETS.jsonl`. The finished read-only prototype spec and its tickets are in `specs/prototype/`.
 
-1. Select the ticket with the lowest `id` and `status` `ready-for-agent`. Every ticket listed in its `blocked_by` must have `status` `done`. Work on one ticket at a time. The tickets change the same app state and screen code.
+1. Select the ticket with the lowest `id` and `status` `ready-for-agent`. Every ticket listed in its `blocked_by` must have `status` `done`, in `TICKETS.jsonl` or in `specs/prototype/TICKETS.jsonl`. Work on one ticket at a time. The tickets change the same app state and screen code.
 2. Read the ticket and `SPEC.md`. When the ticket and the spec conflict, stop and ask the user.
 3. Set `status` to `in-progress` and commit the change.
 4. Implement the ticket. When the work changes a decision in `SPEC.md`, update `SPEC.md` in the same commit.
@@ -27,7 +27,7 @@ Don't open Ghostty or another terminal app, and don't drive visible windows with
 
 ## Live data
 
-Live runs against the user's Infisical instance are read-only. Show their terminal captures with values masked. Live project names, folder paths and key names are kept out of commits.
+Live runs against the user's Infisical instance are read-only. A live run that writes needs the user's approval in chat for that run, and uses only the project that the user gives. Show their terminal captures with values masked. Live project names, folder paths and key names are kept out of commits.
 
 ## Rust coding rules
 
