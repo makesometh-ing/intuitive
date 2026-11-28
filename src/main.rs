@@ -1,4 +1,4 @@
-//! A full-screen terminal browser for Infisical secrets.
+//! A full-screen terminal editor for Infisical secrets.
 //!
 //! The existing login of the `infisical` CLI is used. Projects, environments and secrets are read
 //! from the Infisical HTTP API.

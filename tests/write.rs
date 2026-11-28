@@ -276,3 +276,24 @@ fn u_undoes_an_add_an_edit_and_a_delete() {
     );
     assert!(writes(&server).is_empty());
 }
+
+#[test]
+fn the_help_with_the_write_keys_fits_an_80_by_24_terminal() {
+    let dir = support::TempDir::new();
+    let server = support::Server::start(vec![
+        ("/api/v1/projects", support::writing::PROJECTS.to_owned()),
+        ("/api/v4/secrets", support::writing::SECRETS.to_owned()),
+    ]);
+    support::write_cli(dir.path(), "0.45.15", &server.url);
+    let mut tui = support::Tui::start(dir.path(), dir.path(), 24, 80);
+    tui.wait_for(&["Ready"]);
+    send(&mut tui, "?");
+    let screen = tui.wait_for(&[
+        "┌Help",
+        "focus the Environments pane",
+        "reveal or mask the value",
+        "save as a pending change",
+        "Press ? or Esc to close",
+    ]);
+    print_capture("help at 80 by 24", &screen);
+}

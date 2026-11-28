@@ -149,7 +149,13 @@ fn groups_the_help_by_pane_with_aligned_keys_and_one_close_hint() {
     tui.send("?");
     let screen = tui.wait_for(&["Press ? or Esc to close"]);
     print_capture("grouped help", &screen);
-    for heading in ["General", "Environments & Projects", "Secrets", "Filter"] {
+    for heading in [
+        "General",
+        "Environments & Projects",
+        "Secrets",
+        "Filter",
+        "Add and edit pop-over",
+    ] {
         assert!(
             screen
                 .lines()
@@ -159,30 +165,25 @@ fn groups_the_help_by_pane_with_aligned_keys_and_one_close_hint() {
         );
     }
     for action in [
-        "focus the left box",
-        "focus the right box",
+        "focus left / right box",
         "copy the full box text",
+        "add a secret",
+        "edit the secret",
+        "delete the secret",
+        "undo the pending change",
+        "sync pending changes",
+        "Shift-Tab  previous field",
+        "Down / ^J  next field",
+        "Up / ^K    previous field",
+        "save as a pending change",
+        "close without a change",
     ] {
         assert!(
             screen.contains(action),
-            "the Secrets group lists {action:?}"
+            "the help lists {action:?}:\n{screen}"
         );
     }
     assert_eq!(screen.matches("to close").count(), 1, "one close hint");
-    for key in ["a", "d", "e", "s"] {
-        assert!(
-            !screen
-                .lines()
-                .any(|l| l.contains(&format!("   {key}          "))),
-            "the help doesn't list the key {key}:\n{screen}"
-        );
-    }
-    for word in ["edit", "add", "sync", "save"] {
-        assert!(
-            !screen.lines().any(|l| l.contains(&format!(" {word} "))),
-            "the help doesn't list {word:?}:\n{screen}"
-        );
-    }
     // The action text of every key in a column starts at the same column.
     let starts: std::collections::HashSet<usize> = [
         "focus the Environments pane",

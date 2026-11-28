@@ -103,15 +103,15 @@ fn opens_help_with_question_mark_and_closes_it_with_question_mark_or_esc() {
     print_capture("help", &screen);
     tui.send("jv");
     settle();
+    tui.send("?");
+    settle();
+    let screen = tui.screen();
+    assert!(!screen.contains(HELP), "? closes help:\n{screen}");
     assert_eq!(
         tui.colors_of("▾ /").0,
         magenta,
         "j doesn't move the cursor from the path row of / while help is open"
     );
-    tui.send("?");
-    settle();
-    let screen = tui.screen();
-    assert!(!screen.contains(HELP), "? closes help:\n{screen}");
     assert!(
         !screen.contains("value-"),
         "v doesn't reveal a value while help is open:\n{screen}"

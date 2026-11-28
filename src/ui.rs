@@ -31,8 +31,9 @@ const MIN_TEXT: u16 = 10;
 /// The prefix of the selected item in a list.
 const SELECTED: &str = "* ";
 
-/// The groups of keys and actions listed in the help pop-over.
-const HELP: [(&str, &[(&str, &str)]); 4] = [
+/// The groups of keys and actions listed in the help pop-over. When the help is drawn in two
+/// columns, the first [`HELP_LEFT`] groups are in the left column.
+const HELP: [(&str, &[(&str, &str)]); 5] = [
     (
         "General",
         &[
@@ -52,18 +53,6 @@ const HELP: [(&str, &[(&str, &str)]); 4] = [
         ],
     ),
     (
-        "Secrets",
-        &[
-            ("j / Down", "move down"),
-            ("k / Up", "move up"),
-            ("h", "focus the left box"),
-            ("l", "focus the right box"),
-            ("y", "copy the full box text"),
-            ("v", "reveal or mask the value"),
-            ("Enter", "filter by the path row"),
-        ],
-    ),
-    (
         "Filter",
         &[
             ("/", "type a path to filter by"),
@@ -72,7 +61,36 @@ const HELP: [(&str, &[(&str, &str)]); 4] = [
             ("Backspace", "delete a character"),
         ],
     ),
+    (
+        "Secrets",
+        &[
+            ("j / k", "move down or up"),
+            ("h / l", "focus left / right box"),
+            ("y", "copy the full box text"),
+            ("v", "reveal or mask the value"),
+            ("Enter", "filter by the path row"),
+            ("a", "add a secret"),
+            ("e", "edit the secret"),
+            ("d", "delete the secret"),
+            ("u", "undo the pending change"),
+            ("s", "sync pending changes"),
+        ],
+    ),
+    (
+        "Add and edit pop-over",
+        &[
+            ("Tab", "next field"),
+            ("Shift-Tab", "previous field"),
+            ("Down / ^J", "next field"),
+            ("Up / ^K", "previous field"),
+            ("Enter", "save as a pending change"),
+            ("Esc", "close without a change"),
+        ],
+    ),
 ];
+
+/// The number of help groups in the left column.
+const HELP_LEFT: usize = 3;
 
 /// The line that says how to close the help pop-over.
 const HELP_CLOSE: &str = "Press ? or Esc to close";
@@ -395,11 +413,11 @@ fn draw_help(frame: &mut Frame, area: Rect) {
             .collect()
     };
     let one_column = stack(&groups);
-    // Two columns when one column is taller than the terminal: the first two groups on the left.
+    // Two columns when one column is taller than the terminal.
     let columns = if one_column.len() + 4 <= usize::from(area.height) {
         vec![one_column]
     } else {
-        vec![stack(&groups[..2]), stack(&groups[2..])]
+        vec![stack(&groups[..HELP_LEFT]), stack(&groups[HELP_LEFT..])]
     };
     let widths: Vec<usize> = columns
         .iter()
