@@ -24,7 +24,7 @@ The read-only behaviour in `specs/prototype/SPEC.md` stays the same, except wher
 2. As an Infisical user, I want to press `a` to add a secret, so that I don't have to leave the TUI.
 3. As an Infisical user, I want the add pop-over to start with the path of the row under the cursor, so that I add the secret to the folder I'm looking at.
 4. As an Infisical user, I want to enter the path, name and value in one pop-over, so that I create a secret in one step.
-5. As an Infisical user, I want to press Ctrl-J and Ctrl-K to move between the fields of the pop-over, so that `j` and `k` can be typed in a field.
+5. As an Infisical user, I want to move between the fields of the pop-over with Tab and Shift-Tab, Down and Up, or Ctrl-J and Ctrl-K, so that `j` and `k` can be typed in a field.
 6. As an Infisical user, I want Enter to save the pop-over as a pending change, so that I can review my changes before Infisical is changed.
 7. As an Infisical user, I want Esc to close the pop-over without a change, so that I can stop an edit.
 8. As an Infisical user, I want to press `e` to edit the path, name and value of a secret, so that I can change all three in one step.
@@ -84,7 +84,7 @@ The read-only behaviour in `specs/prototype/SPEC.md` stays the same, except wher
 - The pop-over has three fields: Path, Name and Value. The focused field has a distinct border. The cursor starts in the Name field.
 - For `a`, Path starts with the path of the row under the cursor, or with the current path filter when the list is empty. Name and Value start empty.
 - For `e`, the fields start with the pending path, name and value of the secret. The value is shown in plain text in the pop-over. It's masked again in the Secrets pane after the pop-over closes.
-- Ctrl-J moves to the next field. Ctrl-K moves to the previous field. Left and Right move the cursor in a field. Backspace deletes the character before the cursor. Every other printable key is typed into the field, including `j`, `k`, `q`, `?` and `/`.
+- Tab, Down and Ctrl-J move to the next field. Shift-Tab, Up and Ctrl-K move to the previous field. The focus stops at the first and the last field. Left and Right move the cursor in a field. Backspace deletes the character before the cursor. Every other printable key is typed into the field, including `j`, `k`, `q`, `?` and `/`.
 - Enter validates the fields. When they are valid, the pop-over closes and the change is pending. When a field isn't valid, the pop-over stays open and shows the error below the field.
 - Esc closes the pop-over without a change.
 - Validation:
@@ -92,7 +92,7 @@ The read-only behaviour in `specs/prototype/SPEC.md` stays the same, except wher
   - Name must not be empty and must not contain whitespace.
   - Name must be different from every other secret in the same pending path, including pending adds.
   - Other name rules are checked by Infisical at sync. A rejected name stays pending with the server error.
-- Multi-line values: Enter saves the pop-over, so a newline can't be typed. In the Value field, a newline is shown as `\n` and a backslash as `\\`. When the pop-over is saved, `\n` becomes a newline and `\\` becomes a backslash. Bracketed paste is enabled. Pasted text is inserted into the focused field, and each pasted newline is shown as `\n`. Pasted text doesn't trigger Enter.
+- Multi-line values: Enter saves the pop-over, so a newline can't be typed. In the Value field, a newline is shown as `\n` and a backslash as `\\`. When the pop-over is saved, `\n` becomes a newline and `\\` becomes a backslash. Bracketed paste is enabled. Pasted text is inserted into the focused field. In the Value field, each pasted newline is shown as `\n`. In the Path and Name fields, pasted newlines are removed. Pasted text doesn't trigger Enter or a key binding.
 - Values are saved without change. Secret references aren't expanded.
 
 ### Sync
@@ -105,7 +105,7 @@ The read-only behaviour in `specs/prototype/SPEC.md` stays the same, except wher
   - **edit with a path change**: create each missing folder of the new path, then `POST /api/v4/secrets/move` with the secret ID, the source path, the destination path, the same environment and `shouldOverwrite` set to `false`. Then, when the name or value also changed, send the `PATCH` request with the new path. When the move succeeds and the `PATCH` request fails, the change stays pending as an edit at the new path.
   - **delete**: `DELETE /api/v4/secrets/{name}` with the path.
 - A missing folder is a path that isn't in the folder list of the environment. Folders are created with `POST /api/v2/folders`, one segment at a time from the top. A created folder isn't deleted when a later request fails.
-- When a request fails, the change stays pending. The Status pane shows the server error with the path and the name of the secret. The sync continues with the next change.
+- When a request fails, the change stays pending. The Status pane shows the HTTP status and the `message` of the server response, with the path and the name of the secret, for example `Sync failed for /backend API_KEY: HTTP 400: Secret already exist`. When more than one change fails, the Status pane shows the count and the first failure. The sync continues with the next change.
 - When the server returns an approval request in place of a secret, the change is removed from the pending changes. The Status pane says that the change waits for approval in Infisical.
 - After the last change, the secrets and folders of the environment are read again. Failed changes are shown with the list that was read again.
 - Request bodies and diagnostics don't show values or the token in the Status pane, stdout or stderr.
@@ -116,7 +116,7 @@ The read-only behaviour in `specs/prototype/SPEC.md` stays the same, except wher
 
 ### Help
 
-- The Secrets group of the help pop-over lists `a`, `e`, `d`, `u` and `s`. A new group, Add and edit pop-over, lists Ctrl-J, Ctrl-K, Enter and Esc.
+- The Secrets group of the help pop-over lists `a`, `e`, `d`, `u` and `s`. A new group, Add and edit pop-over, lists the keys that move between fields, Enter and Esc. The help fits an 80×24 terminal. To fit, keys with the same action in two directions share a line, for example `j / k` for move down or up.
 
 ### Code structure
 
