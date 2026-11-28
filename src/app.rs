@@ -478,6 +478,16 @@ impl App {
         self.quit
     }
 
+    /// Inserts pasted text into the focused field of the add or edit pop-over.
+    pub fn paste(&mut self, text: &str) {
+        if let Some(Dialog::Form(form)) = &mut self.dialog
+            && self.syncing.is_none()
+            && !self.help
+        {
+            form.paste(text);
+        }
+    }
+
     fn dialog_key(&mut self, dialog: Dialog, event: KeyEvent) {
         let control = event.modifiers.contains(KeyModifiers::CONTROL);
         match dialog {

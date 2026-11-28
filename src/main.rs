@@ -19,7 +19,10 @@ use std::thread;
 use std::time::Duration;
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
+};
+use ratatui::crossterm::execute;
 
 use crate::api::Client;
 use crate::app::App;
@@ -72,8 +75,16 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Runs the TUI until `q`. Returns the diagnostic when the project list can't be loaded.
-fn run(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<Option<String>> {
+/// Runs the TUI until `q`, with bracketed paste. Returns the diagnostic when the project list
+/// can't be loaded.
+fn run(terminal: &mut DefaultTerminal, app: App) -> io::Result<Option<String>> {
+    execute!(io::stdout(), EnableBracketedPaste)?;
+    let result = run_loop(terminal, app);
+    execute!(io::stdout(), DisableBracketedPaste)?;
+    result
+}
+
+fn run_loop(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<Option<String>> {
     loop {
         if let Err(message) = app.receive() {
             return Ok(Some(message));
@@ -82,12 +93,14 @@ fn run(terminal: &mut DefaultTerminal, mut app: App) -> io::Result<Option<String
             return Ok(None);
         }
         terminal.draw(|frame| ui::draw(frame, &app))?;
-        if event::poll(Duration::from_millis(100))?
-            && let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-            && app.handle_key(key)
-        {
-            return Ok(None);
+        if event::poll(Duration::from_millis(100))? {
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press && app.handle_key(key) => {
+                    return Ok(None);
+                }
+                Event::Paste(text) => app.paste(&text),
+                _ => {}
+            }
         }
     }
 }

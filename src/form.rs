@@ -52,18 +52,23 @@ impl Form {
         self.caret = self.caret.saturating_add_signed(step).min(len);
     }
 
-    /// Inserts `text` at the cursor. Newlines are escaped in the Value field and removed in the
-    /// other fields.
-    pub fn insert(&mut self, text: &str) {
+    /// Inserts pasted `text` at the cursor. Backslashes and newlines are escaped in the Value
+    /// field. Newlines are removed in the other fields.
+    pub fn paste(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let text = if self.field == VALUE {
             escape(&text)
         } else {
             text.replace('\n', "")
         };
+        self.insert(&text);
+    }
+
+    /// Inserts typed `text` at the cursor.
+    pub fn insert(&mut self, text: &str) {
         let field = &mut self.fields[self.field];
         let at = byte_index(field, self.caret);
-        field.insert_str(at, &text);
+        field.insert_str(at, text);
         self.caret += text.chars().count();
     }
 
