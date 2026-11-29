@@ -75,6 +75,7 @@ The read-only behaviour in `specs/prototype/SPEC.md` stays the same, except wher
   - A delete of a pending edit becomes a delete of the original secret.
   - A secret with a pending delete can't be edited. Press `u` first.
 - The Secrets pane shows each secret with its pending path, name and value. A marker in the path box shows the kind of change: `+` for add, `~` for edit and `-` for delete. The border of a changed row has a color for each kind. A deleted secret stays in the list until the sync.
+- `/` and each folder that directly contains a secret, including a pending secret, have a path row in the Secrets pane. A folder without secrets doesn't have a path row, before or after a sync. To filter by that folder, type its path in the Filter pane. This replaces the path row for each empty folder in `specs/prototype/SPEC.md`.
 - When there are pending changes, the Status pane shows their count, for example `3 pending changes, press s to sync`.
 - `u` removes the pending change of the secret under the cursor.
 

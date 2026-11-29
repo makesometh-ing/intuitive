@@ -47,6 +47,35 @@ fn moves_a_secret_to_a_missing_folder() {
 }
 
 #[test]
+fn shows_the_same_path_rows_for_a_pending_move_and_after_the_sync() {
+    // After the sync, the server returns API_KEY in `/new/nested`, and the folders `/new` and
+    // `/new/nested`.
+    let after = r#"{"secrets":[{"id":"s9","secretKey":"API_KEY","secretValue":"value-one","secretPath":"/new/nested","type":"shared"},{"id":"s2","secretKey":"DATABASE_URL","secretValue":"value-two","secretPath":"/backend","type":"shared"}]}"#;
+    let folders = r#"{"folders":[{"relativePath":"/backend"},{"relativePath":"/new"},{"relativePath":"/new/nested"}]}"#;
+    let (_dir, _server, mut tui) = start(vec![
+        ("/api/v4/secrets", after.to_owned()),
+        ("/api/v2/folders", folders.to_owned()),
+    ]);
+    send(&mut tui, "je\x1b[Anew/nested\r");
+    let screen = tui.wait_for(&["▾ /new/nested", "~ /new/nested", "1 pending change"]);
+    print_capture("pending move to a new nested folder", &screen);
+    assert_eq!(path_rows(&screen), ["/", "/backend", "/new/nested"]);
+    send(&mut tui, "s\r");
+    let screen = tui.wait_for(&["Synced 1 change"]);
+    print_capture("after the sync of the move", &screen);
+    assert_eq!(path_rows(&screen), ["/", "/backend", "/new/nested"]);
+}
+
+/// Returns the paths of the path rows of the Secrets pane, from top to bottom.
+fn path_rows(screen: &str) -> Vec<&str> {
+    screen
+        .lines()
+        .filter_map(|l| l.split("▾ ").nth(1))
+        .map(|rest| rest.split_whitespace().next().unwrap_or_default())
+        .collect()
+}
+
+#[test]
 fn moves_and_renames_a_secret_with_a_move_and_a_patch_request() {
     let (_dir, server, mut tui) = start(vec![]);
     send(&mut tui, "je\x7f\x7f\x7fX\x1b[Abackend\r");

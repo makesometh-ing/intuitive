@@ -42,7 +42,8 @@ pub enum Secrets {
 #[derive(Default)]
 pub struct Listing {
     pub secrets: Vec<Secret>,
-    /// The path of every folder, including empty folders.
+    /// The path of every folder, including empty folders. The sync creates each folder of a
+    /// path that isn't in this list.
     pub folders: Vec<String>,
 }
 
@@ -341,16 +342,15 @@ impl App {
 
     /// Returns the rows of the Secrets pane for the current path filter.
     ///
-    /// Every folder in the filter has a path row, including `/` and empty folders. The secrets of
-    /// a folder follow its path row. The filter `/` includes every folder. Another filter includes
-    /// that folder and every folder below it.
+    /// `/` and every folder that directly contains a secret, including a pending secret, have a
+    /// path row. The secrets of a folder follow its path row. The filter `/` includes every
+    /// folder. Another filter includes that folder and every folder below it.
     pub fn entries(&self) -> Vec<Entry<'_>> {
-        let Secrets::Loaded(listing) = &self.secrets else {
+        if !matches!(self.secrets, Secrets::Loaded(_)) {
             return Vec::new();
-        };
+        }
         let rows = self.rows();
         let mut paths: Vec<&str> = std::iter::once("/")
-            .chain(listing.folders.iter().map(String::as_str))
             .chain(rows.iter().map(|(s, _)| s.path.as_str()))
             .filter(|path| in_filter(path, &self.filter))
             .collect();

@@ -5,7 +5,7 @@
 Each spec and its tickets are in a directory in `specs/`, for example `specs/v1/SPEC.md` and `specs/v1/TICKETS.jsonl`. Each line of `TICKETS.jsonl` is one ticket as a JSON object. Track work only in `TICKETS.jsonl` files. These specs are finished, and every ticket in them is `done`:
 
 - `specs/prototype/`: the read-only prototype, released as v0.1.0.
-- `specs/v1/`: adding, editing, moving and deleting secrets, released as v1.0.0.
+- `specs/v1/`: adding, editing, moving and deleting secrets, released as v1.0.0. INT-18 was released as v1.0.1.
 
 Put the spec for new work in a new directory in `specs/`. The ticket IDs continue from the last ID in the previous spec.
 

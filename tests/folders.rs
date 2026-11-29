@@ -74,7 +74,7 @@ fn settle() {
 }
 
 #[test]
-fn shows_a_path_row_for_every_folder_including_empty_folders() {
+fn shows_a_path_row_for_each_folder_that_contains_a_secret() {
     let (_dir, server, mut tui) = start();
     let screen = tui.screen();
     print_capture("all folders", &screen);
@@ -87,11 +87,10 @@ fn shows_a_path_row_for_every_folder_including_empty_folders() {
             "/backend DATABASE_URL",
             "▾ /backend/db",
             "/backend/db PASSWORD",
-            "▾ /empty",
             "▾ /frontend",
             "/frontend API_KEY"
         ],
-        "path rows are sorted, empty folders have a path row, and the duplicate API_KEY has a row in each folder"
+        "path rows are sorted, the empty folder doesn't have a path row, and the duplicate API_KEY has a row in each folder"
     );
     let folders = server
         .requests()
@@ -142,7 +141,7 @@ fn applies_a_typed_path_with_enter() {
     print_capture("typing /frontend in the Filter pane", &typing);
     assert_eq!(
         rows(&typing).len(),
-        9,
+        8,
         "the filter isn't applied while it is typed"
     );
     tui.send("\r");
@@ -165,7 +164,7 @@ fn esc_keeps_the_previous_filter() {
         !screen.contains("█"),
         "the Filter pane isn't edited after Esc"
     );
-    assert_eq!(rows(&screen).len(), 9, "the filter stays /");
+    assert_eq!(rows(&screen).len(), 8, "the filter stays /");
     tui.send("q");
     assert!(tui.wait_exit());
 }
@@ -180,7 +179,7 @@ fn a_typed_slash_resets_the_filter() {
     settle();
     let screen = tui.screen();
     print_capture("after the filter is reset to /", &screen);
-    assert_eq!(rows(&screen).len(), 9);
+    assert_eq!(rows(&screen).len(), 8);
     tui.send("q");
     assert!(tui.wait_exit());
 }
