@@ -11,7 +11,7 @@ A full-screen terminal editor for [Infisical](https://infisical.com) secrets, in
 
 ## Requirements
 
-- The [Infisical CLI](https://infisical.com/docs/cli/overview), version 0.44.8 or later, signed in with `infisical login`. intuitive reads the CLI's session. It doesn't sign in by itself.
+- The [Infisical CLI](https://infisical.com/docs/cli/overview), signed in with `infisical login`. intuitive reads the CLI's session with `infisical login status --json` and `infisical user get token`. It doesn't sign in by itself. It was tested with CLI version 0.45.15.
 - macOS or Linux.
 - To copy with `y`: `pbcopy` on macOS, or `wl-copy` or `xclip` on Linux.
 

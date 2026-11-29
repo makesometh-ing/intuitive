@@ -2,12 +2,17 @@
 
 ## Spec and tickets
 
-`SPEC.md` is the spec for the current work. `TICKETS.jsonl` contains the tickets. Each line is one ticket as a JSON object. Track work only in `TICKETS.jsonl`. The finished read-only prototype spec and its tickets are in `specs/prototype/`.
+Each spec and its tickets are in a directory in `specs/`, for example `specs/v1/SPEC.md` and `specs/v1/TICKETS.jsonl`. Each line of `TICKETS.jsonl` is one ticket as a JSON object. Track work only in `TICKETS.jsonl` files. These specs are finished, and every ticket in them is `done`:
 
-1. Select the ticket with the lowest `id` and `status` `ready-for-agent`. Every ticket listed in its `blocked_by` must have `status` `done`, in `TICKETS.jsonl` or in `specs/prototype/TICKETS.jsonl`. Work on one ticket at a time. The tickets change the same app state and screen code.
-2. Read the ticket and `SPEC.md`. When the ticket and the spec conflict, stop and ask the user.
+- `specs/prototype/`: the read-only prototype, released as v0.1.0.
+- `specs/v1/`: adding, editing, moving and deleting secrets, released as v1.0.0.
+
+Put the spec for new work in a new directory in `specs/`. The ticket IDs continue from the last ID in the previous spec.
+
+1. Select the ticket with the lowest `id` and `status` `ready-for-agent`. Every ticket listed in its `blocked_by` must have `status` `done`, in any `TICKETS.jsonl` file in `specs/`. Work on one ticket at a time. The tickets change the same app state and screen code.
+2. Read the ticket and the spec in its `spec` field. When the ticket and the spec conflict, stop and ask the user.
 3. Set `status` to `in-progress` and commit the change.
-4. Implement the ticket. When the work changes a decision in `SPEC.md`, update `SPEC.md` in the same commit.
+4. Implement the ticket. When the work changes a decision in the spec, update the spec in the same commit.
 5. Post each item in `proof` in the chat. A build or an API response isn't proof of a working terminal interface. See "Terminal proof" below.
 6. Set `status` to `done` only when every `acceptance` item passes and every `proof` item is posted. Commit and push.
 

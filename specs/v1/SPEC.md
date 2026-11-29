@@ -126,7 +126,7 @@ The read-only behaviour in `specs/prototype/SPEC.md` stays the same, except wher
 ## Testing Decisions
 
 - The tests use the current seam: the compiled binary in a pseudo-terminal, with a test `infisical` executable first in `PATH` and a local test HTTP server. They don't need an Infisical account or network access. They check the screen and the requests. They don't call private functions.
-- The test HTTP server will be extended:
+- The test HTTP server is extended:
   - Routes are matched by method and path.
   - The JSON body of each request is recorded.
   - A route can return a sequence of responses. A reload after a sync can then return the updated list.
@@ -150,4 +150,4 @@ The read-only behaviour in `specs/prototype/SPEC.md` stays the same, except wher
 
 ## Further Notes
 
-A move with `POST /api/v4/secrets/move` creates a new secret at the destination with a new ID. The new secret starts its own version history. The history of the original secret isn't moved. A rename without a path change keeps the history. The README will say this.
+A move with `POST /api/v4/secrets/move` creates a new secret at the destination with a new ID. The new secret starts its own version history. The history of the original secret isn't moved. A rename without a path change keeps the history. The README says this.
